@@ -25,6 +25,10 @@ class Settings:
     def result_path(self, *parts: str) -> str:
         return os.path.join(self.RESULT_DIR, *parts)
 
+    # DeepSeek API（优先读环境变量）
+    DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "sk-30ab1bdc0e4d40bbb3041a67bdb6007d")
+    DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/beta")
+
     def ensure_dirs(self) -> None:
         os.makedirs(self.UPLOAD_DIR, exist_ok=True)
         os.makedirs(self.RESULT_DIR, exist_ok=True)

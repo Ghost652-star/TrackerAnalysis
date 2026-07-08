@@ -1,6 +1,8 @@
 from openai import OpenAI
 import re
 import json
+from config import settings
+
 
 def get_placeholder_suggestions(report_content, report_type):
     """
@@ -15,8 +17,8 @@ def get_placeholder_suggestions(report_content, report_type):
     """
     # 初始化DeepSeek客户端
     client = OpenAI(
-        base_url="https://api.deepseek.com/beta",  # DeepSeek API的基础URL
-        api_key="sk-ae005045af564f7ea6c3716e5568d819"  # 替换为你的DeepSeek API密钥
+        base_url=settings.DEEPSEEK_BASE_URL,
+        api_key=settings.DEEPSEEK_API_KEY
     )
     report_name = ""
     # 根据报告类型设置系统提示
