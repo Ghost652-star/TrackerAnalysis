@@ -449,6 +449,8 @@ def load_predictor(model_dir,
     else:
         config.disable_gpu()
         config.set_cpu_math_library_num_threads(cpu_threads)
+        # Paddle 3.x + oneDNN 对部分导出模型会触发 fused_conv2d 错误，关闭 IR 融合
+        config.switch_ir_optim(False)
         if enable_mkldnn:
             try:
                 # cache 10 different shapes for mkldnn to avoid memory leak

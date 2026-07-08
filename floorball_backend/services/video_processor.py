@@ -5,12 +5,13 @@ import os
 from config import settings
 import uuid
 
-from crud.player_results_crud import create_player_result
+from crud.player_results_crud import sync_player_results_from_context
 from services.task_manager import task_manager
 import json
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import process_role_data, get_video_info, init
 from models.annotation import Annotation
+from models.task import Task
 from models.base import SessionLocal
 
 
@@ -18,26 +19,57 @@ from models.base import SessionLocal
 
 #这个就是处理视频的函数
 def process_video(task_id, video_path, coordinates, margin):
-    video_process_tools = process_video_tools(task_id, video_path, coordinates, margin)
-    video_process_tools.add_border_to_video()
-    print("边框添加完毕")
-    video_process_tools.process_video()
-    print("透视变换完毕")
-    video_process_tools.crop_polygon()
-    print("视频裁剪完毕")
-    video_process_tools.tracing_model()
-    print("模型运行完毕")
-
-    # video_process_tools.generate_report()
-    # print("报告生成完毕")
+    try:
+        video_process_tools = process_video_tools(task_id, video_path, coordinates, margin)
+        video_process_tools.add_border_to_video()
+        print("边框添加完毕")
+        video_process_tools.process_video()
+        print("透视变换完毕")
+        video_process_tools.crop_polygon()
+        print("视频裁剪完毕")
+        task_manager.update_progress(task_id, 0, 1, "processing")
+        video_process_tools.tracing_model()
+        print("模型运行完毕")
+    except Exception as e:
+        print(f"[ERROR] 视频处理失败 task={task_id}: {e}")
+        import traceback
+        traceback.print_exc()
+        db = SessionLocal()
+        try:
+            from models.task import Task
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if task:
+                task.status = "failed"
+                task.progress = 0
+                db.commit()
+        finally:
+            db.close()
+        task_manager.tasks[task_id]["status"] = "failed"
+        task_manager.tasks[task_id]["progress"] = 0.0
+        raise
 
 def generate_report(task_id):
     video_process_tools = process_video_tools(task_id, '', '', 0)
     video_process_tools.generate_report()
 
 def generate_report_db(task_id):
-    video_process_tools = process_video_tools(task_id, '', '', 0)
-    video_process_tools.generate_report_db()
+    try:
+        video_process_tools = process_video_tools(task_id, '', '', 0)
+        video_process_tools.generate_report_db()
+    except Exception as e:
+        print(f"[ERROR] 报告生成失败 task={task_id}: {e}")
+        import traceback
+        traceback.print_exc()
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if task:
+                task.status = "report_failed"
+                db.commit()
+        finally:
+            db.close()
+        if task_id in task_manager.tasks:
+            task_manager.tasks[task_id]["status"] = "report_failed"
 
 def process_annotations(task_id: str):
     """
@@ -512,7 +544,7 @@ class process_video_tools():
         run_mot_jde_inference(
             model_dir=settings.BASE_DIR+'mot_model/output_inference/fairmot_hrnetv2_w18_dlafpn_30e_576x320',
             video_file=f'{self.videos_storage_path}/cropped.mp4',
-            device='GPU',
+            device='CPU',
             threshold=0.001,
             save_mot_txts=True,
             output_dir=self.data_storage_path,
@@ -577,8 +609,12 @@ class process_video_tools():
         referee_context = process_role_data(data, role='Referee', video_info=video_info, field_img=field,
                                             output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
         print('team')
-        team_context = process_role_data(data, role='Team', video_info=video_info, field_img=field,
-                                         output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
+        try:
+            team_context = process_role_data(data, role='Team', video_info=video_info, field_img=field,
+                                             output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
+        except Exception as e:
+            print(f"[WARN] Team report skipped: {e}")
+            team_context = {}
         task_manager.complete_task(self.task_id, self.report_storage_path)
         print('analysis end')
         print('time cost:', time.time() - startTime)
@@ -588,3 +624,10 @@ class process_video_tools():
             json.dump(player_context, f, ensure_ascii=False, indent=4)
         with open(f'{self.data_storage_path}/team_context.json', 'w', encoding='utf-8') as f:
             json.dump(team_context, f, ensure_ascii=False, indent=4)
+
+        db = SessionLocal()
+        try:
+            synced = sync_player_results_from_context(db, self.task_id)
+            print(f"[OK] Synced {synced} player_results records for task {self.task_id}")
+        finally:
+            db.close()

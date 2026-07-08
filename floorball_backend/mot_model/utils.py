@@ -3,6 +3,30 @@ import re
 
 from mot_model.api_using import get_placeholder_suggestions
 
+_MEDIA_SUFFIXES = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.mp4', '.avi', '.mov')
+
+
+def _looks_like_media_path(value: str) -> bool:
+    normalized = value.replace('\\', '/').lower()
+    return normalized.endswith(_MEDIA_SUFFIXES) or '/results/' in normalized or '/uploads/' in normalized
+
+
+def _normalize_report_paths(obj, report_dir: str):
+    """Convert absolute media paths to paths relative to the report file."""
+    if isinstance(obj, dict):
+        return {key: _normalize_report_paths(value, report_dir) for key, value in obj.items()}
+    if isinstance(obj, list):
+        return [_normalize_report_paths(item, report_dir) for item in obj]
+    if not isinstance(obj, str) or obj in ('', '暂无') or obj.startswith(('http://', 'https://')):
+        return obj
+    if not _looks_like_media_path(obj):
+        return obj
+
+    normalized = os.path.normpath(obj)
+    if os.path.exists(normalized):
+        return os.path.relpath(normalized, report_dir).replace('\\', '/')
+    return obj.replace('\\', '/')
+
 
 def generate_report(template, output_path, content):
     """
@@ -12,6 +36,8 @@ def generate_report(template, output_path, content):
     :param kwargs: 填充模板所需的关键字参数
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    report_dir = os.path.dirname(os.path.abspath(output_path))
+    content = _normalize_report_paths(content, report_dir)
     if template == 'Player':
         # 先替换最前面的基本信息
         player_report = base_player_header_template + base_template

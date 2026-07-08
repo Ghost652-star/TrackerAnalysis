@@ -178,32 +178,30 @@ def analysis_heatmap(data,entity_id):
     data = data[data['id'] == entity_id]
     x = data['x_real'].values
     y = data['y_real'].values
-    data = np.vstack([x, y])
-    # 计算协方差
-    # 计算每个维度的均值
-    mean_x = np.mean(data[:, 0])
-    mean_y = np.mean(data[:, 1])
-    # 计算每个维度的方差
-    var_x = np.var(data[:, 0], ddof=1)  # ddof=1 代表计算样本方差
-    var_y = np.var(data[:, 1], ddof=1)
-    # 计算协方差
-    cov_xy = np.cov(data[:, 0], data[:, 1])[0, 1]
-    # 构造协方差矩阵
-    cov_matrix = np.array([[var_x, cov_xy], [cov_xy, var_y]])
-    # 输出结果
 
-    kde = gaussian_kde(data)
-    # 生成网格点
+    if len(x) == 0:
+        return 0.0, (0.0, 0.0)
+    if len(x) == 1:
+        return 0.0, (round(float(x[0]), 2), round(float(y[0]), 2))
+
+    data = np.vstack([x, y])
+    var_x = np.var(data[0], ddof=1)
+    var_y = np.var(data[1], ddof=1)
+    cov_xy = np.cov(data[0], data[1])[0, 1]
+
+    try:
+        kde = gaussian_kde(data)
+    except np.linalg.LinAlgError:
+        # 轨迹点共线或几乎不动时，KDE 协方差矩阵奇异，退化为均值位置
+        return float(cov_xy), (round(float(np.mean(x)), 2), round(float(np.mean(y)), 2))
+
     x_grid = np.linspace(0, 40, 100)
     y_grid = np.linspace(0, 20, 100)
     x_grid, y_grid = np.meshgrid(x_grid, y_grid)
     grid_points = np.vstack([x_grid.ravel(), y_grid.ravel()])
-    # 计算网格点处的密度值
     density = kde(grid_points)
-    # 找到最大密度的位置
-    max_density_index = np.argmax(density)  # 找到最大密度的索引
+    max_density_index = np.argmax(density)
     max_density_point = (round(x_grid.ravel()[max_density_index],2), round(y_grid.ravel()[max_density_index], 2))
-    max_density_value = density[max_density_index]
     return cov_xy, max_density_point
 
 
@@ -296,9 +294,11 @@ def interpolate_missing_frames_dup(team_data, all_frames):
         id_data = id_data.set_index('frame').reindex(all_frames)
         # 补充 id 信息
         id_data['id'] = player_id
-        # 插值数值列
-        id_data = id_data.interpolate(method='linear')  # 线性插值
-        id_data = id_data.ffill().bfill()  # 填充首尾的缺失值
+        # 插值数值列（role 等字符串列不能 interpolate）
+        numeric_cols = id_data.select_dtypes(include=[np.number]).columns
+        if len(numeric_cols) > 0:
+            id_data[numeric_cols] = id_data[numeric_cols].interpolate(method='linear')
+        id_data = id_data.ffill().bfill()
         # 重置索引
         id_data = id_data.reset_index()
         # 添加到结果列表

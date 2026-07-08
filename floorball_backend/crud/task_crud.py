@@ -1,5 +1,9 @@
 from sqlalchemy.orm import Session
 from models.task import Task
+from models.annotation import Annotation
+from models.need_annotation import NeedAnnotation
+from models.association import Association
+from models.player_results import player_results
 
 
 def create_task(db: Session,
@@ -85,7 +89,14 @@ def update_task(db: Session, task_id: str, video_path: str = None, status: str =
 
 def delete_task(db: Session, task_id: str):
     db_task = db.query(Task).filter(Task.taskId == task_id).first()
-    if db_task:
-        db.delete(db_task)
-        db.commit()
+    if not db_task:
+        return None
+
+    # 先删关联数据，避免外键约束导致删除失败
+    db.query(Annotation).filter(Annotation.taskId == task_id).delete(synchronize_session=False)
+    db.query(NeedAnnotation).filter(NeedAnnotation.taskId == task_id).delete(synchronize_session=False)
+    db.query(Association).filter(Association.taskId == task_id).delete(synchronize_session=False)
+    db.query(player_results).filter(player_results.taskId == task_id).delete(synchronize_session=False)
+    db.delete(db_task)
+    db.commit()
     return db_task

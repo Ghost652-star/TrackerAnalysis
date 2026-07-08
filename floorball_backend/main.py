@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from crud.association_crud import update_association, create_association, get_associations_by_playerId, \
     get_associations_by_task
 from crud.player_results_crud import create_player_result, get_player_result, get_all_player_results, \
-    get_player_all_results
+    get_player_all_results, sync_player_results_from_context
 from models.association import Association
 from models.task import Task
 from services.task_manager import task_manager
@@ -133,23 +133,49 @@ async def fetch_result(task_id: str):
 
 
 
+@app.get("/api/report/ready/{task_id}")
+async def report_ready(task_id: str):
+    file1_path = settings.result_path("reports", task_id, "Referee.md")
+    file2_path = settings.result_path("reports", task_id, "Player.md")
+    task = task_manager.get_task(task_id)
+    status = task.status if task else None
+    ready = os.path.exists(file1_path) and os.path.exists(file2_path)
+    return {
+        "ready": ready,
+        "status": status,
+        "failed": not ready and status == "report_failed",
+    }
+
+
 @app.get("/api/download/pdf/{id}")
 async def download_pdf(id: str):
-    # 获取文件路径
-    file1_path = settings.result_path("reports", id, "Referee.md")
-    file2_path = settings.result_path("reports", id, "Player.md")
-    # 检查文件是否存在
+    report_dir = settings.result_path("reports", id)
+    file1_path = os.path.join(report_dir, "Referee.md")
+    file2_path = os.path.join(report_dir, "Player.md")
+    file3_path = os.path.join(report_dir, "Team.md")
+    imgs_dir = settings.result_path("imgs", id)
+
     if not os.path.exists(file1_path) or not os.path.exists(file2_path):
         raise HTTPException(status_code=404, detail="One or more files not found")
 
-    # 创建临时压缩文件
-    with tempfile.NamedTemporaryFile(delete=False) as tmpzip:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmpzip:
         zip_filename = tmpzip.name
         with ZipFile(zip_filename, 'w') as zipf:
-            zipf.write(file1_path, os.path.basename(file1_path))
-            zipf.write(file2_path, os.path.basename(file2_path))
+            for report_name in ("Referee.md", "Player.md", "Team.md"):
+                report_path = os.path.join(report_dir, report_name)
+                if os.path.exists(report_path):
+                    arcname = os.path.join("reports", id, report_name).replace("\\", "/")
+                    zipf.write(report_path, arcname)
 
-    # 返回压缩包文件
+            if os.path.isdir(imgs_dir):
+                for root, _, files in os.walk(imgs_dir):
+                    for filename in files:
+                        if not filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                            continue
+                        abs_path = os.path.join(root, filename)
+                        rel_path = os.path.relpath(abs_path, settings.RESULT_DIR).replace("\\", "/")
+                        zipf.write(abs_path, rel_path)
+
     return FileResponse(zip_filename, media_type="application/zip", filename=f"{id}_files.zip")
 
 
@@ -325,6 +351,16 @@ async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
         # generate_need_association_database(task_id, settings.BASE_DIR)
         # 生成报告
         # 将 `generate_report` 任务放到后台执行，不阻塞 API
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if task:
+                task.status = "generating_report"
+                db.commit()
+        finally:
+            db.close()
+        if task_id in task_manager.tasks:
+            task_manager.tasks[task_id]["status"] = "generating_report"
         background_tasks.add_task(generate_report_db, task_id)
         return {"message": "Annotation processing started, report generation is running in background."}
 
@@ -448,68 +484,24 @@ async def associate_database(task_id: str, track_id: str = Form(...), player_id:
         return {"message": "Association created successfully", "association_id": new_association.id}
 
 @app.post("/api/task/{task_id}/add_player_results")
-async def add_player_results(task_id: str,db: Session = Depends(get_db)):
-
-    with open(settings.result_path("data", task_id, "player_context.json"), "r") as file:
-        player_context = json.load(file)
-    annotations = db.query(Association).filter(Association.taskId == task_id).all()
-
-    # 1. 获取该任务下所有轨迹与球员的关联数据
-    # associations = get_associations_by_task(db, task_id)
-
-    # 2. 合并 team1 和 team2 的数据
-    team1_data = player_context.get("team1", {})
-    team2_data = player_context.get("team2", {})
-    # 将两部分数据合并到一个字典中
-    players_data = {}
-    players_data.update(team1_data)
-    players_data.update(team2_data)
-
-    # 3. 遍历关联数据，根据 track_id 提取对应的字段，并调用创建函数
-    for assoc in annotations:
-        # 根据关联中的 track_id 构造前缀，比如 track_id 为 1 则前缀为 "player1"
-        prefix = f"player{assoc.trackId}"
-
-        # 从合并字典中获取对应字段
-        track_path = players_data.get(prefix + "_trajectory_img")
-        heat_map_path = players_data.get(prefix + "_heatmap_img")
-        total_movement = players_data.get(prefix + "_total_distance")
-        change_direction_times = players_data.get(prefix + "_direction_changes")
-
-        # 这里我们使用同一字段作为 speedList 和 accelerationList
-        speed_list_img = players_data.get(prefix + "_speed_acceleration_img")
-        acceleration_list_img = players_data.get(prefix + "_speed_acceleration_img")
-
-        speed_list = players_data.get(prefix + "_speeds")
-        acceleration_list = players_data.get(prefix + "_acceleration")
-
-        high_intensity_running_time = players_data.get(prefix + "_high_intensity_time")
-        turn_time = players_data.get(prefix + "_relative_react_time")
-
-        # 调用创建运动员比赛数据的函数，将数据写入数据库
-        create_player_result(
-            db=db,
-            player_id=assoc.playerId,  # Association 表中的 player_id
-            task_id=task_id,
-            track_path=track_path,
-            total_movement=total_movement,
-            change_direction_times=change_direction_times,
-            speed_list=speed_list,
-            acceleration_list=acceleration_list,
-            high_intensity_running_time=high_intensity_running_time,
-            heat_map_path=heat_map_path,
-            # turn_time=0.0 if math.isnan(turn_time) else turn_time
+async def add_player_results(task_id: str, db: Session = Depends(get_db)):
+    synced = sync_player_results_from_context(db, task_id)
+    if synced == 0:
+        return JSONResponse(
+            status_code=404,
+            content={"message": "未找到可同步的数据，请先完成球员关联并等待报告生成"},
         )
+    return {"message": "Player results synced", "count": synced}
 
 
 @app.post("/api/task/{task_id}/complete_association")
-async def process_association_and_update_txt_api(task_id: str,background_tasks: BackgroundTasks):
+async def process_association_and_update_txt_api(task_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """
     更新 `cropped_anno_filled.txt` 中的 `track_id`，将其映射到数据库中的 `player_id`。
     """
     try:
-        # await add_player_results(task_id)
         process_association_and_update_txt(task_id)
+        sync_player_results_from_context(db, task_id)
         # 生成视频
         video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
         background_tasks.add_task(
@@ -594,11 +586,25 @@ async def get_task_api(task_id: str, db: Session = Depends(get_db)):
 @app.delete("/api/task/{task_id}")
 async def delete_task_api(task_id: str, db: Session = Depends(get_db)):
     """
-    删除任务
+    删除任务及其关联数据、本地文件
     """
+    import shutil
+
     task = delete_task(db, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+
+    for sub in ("data", "imgs", "videos", "reports"):
+        task_dir = settings.result_path(sub, task_id)
+        if os.path.isdir(task_dir):
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+    upload_file = settings.upload_path(f"{task_id}.mp4")
+    if os.path.isfile(upload_file):
+        os.remove(upload_file)
+
+    if task_id in task_manager.tasks:
+        del task_manager.tasks[task_id]
 
     return {"message": "Task deleted successfully"}
 

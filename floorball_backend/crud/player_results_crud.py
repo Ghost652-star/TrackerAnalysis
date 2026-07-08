@@ -1,4 +1,10 @@
+import json
+import os
+
 from sqlalchemy.orm import Session
+
+from config import settings
+from models.association import Association
 from models.player_results import player_results
 from typing import List, Optional
 
@@ -54,6 +60,55 @@ def update_player_result(db: Session, player_id: int, task_id: str, updates: dic
     db.commit()
     db.refresh(result)
     return result
+
+def sync_player_results_from_context(db: Session, task_id: str) -> int:
+    """将 player_context.json 中的指标与图片路径写入 player_results（依赖 associations 表）。"""
+    context_path = settings.result_path("data", task_id, "player_context.json")
+    if not os.path.exists(context_path):
+        return 0
+
+    with open(context_path, "r", encoding="utf-8") as file:
+        player_context = json.load(file)
+
+    players_data = {}
+    players_data.update(player_context.get("team1", {}))
+    players_data.update(player_context.get("team2", {}))
+
+    associations = db.query(Association).filter(Association.taskId == task_id).all()
+    synced = 0
+    for assoc in associations:
+        prefix = f"player{assoc.trackId}"
+        payload = {
+            "trackPath": players_data.get(f"{prefix}_trajectory_img"),
+            "heatMapPath": players_data.get(f"{prefix}_heatmap_img"),
+            "totalMovement": players_data.get(f"{prefix}_total_distance"),
+            "changeDirectionTimes": players_data.get(f"{prefix}_direction_changes"),
+            "speedList": players_data.get(f"{prefix}_speeds"),
+            "accelerationList": players_data.get(f"{prefix}_acceleration"),
+            "highIntensityRunningTime": players_data.get(f"{prefix}_high_intensity_time"),
+            "turnTime": players_data.get(f"{prefix}_relative_react_time") or 0.0,
+        }
+
+        existing = get_player_result(db, assoc.playerId, task_id)
+        if existing:
+            update_player_result(db, assoc.playerId, task_id, payload)
+        else:
+            create_player_result(
+                db=db,
+                player_id=assoc.playerId,
+                task_id=task_id,
+                track_path=payload["trackPath"],
+                total_movement=payload["totalMovement"],
+                change_direction_times=payload["changeDirectionTimes"],
+                speed_list=payload["speedList"],
+                acceleration_list=payload["accelerationList"],
+                high_intensity_running_time=payload["highIntensityRunningTime"],
+                heat_map_path=payload["heatMapPath"],
+                turn_time=payload["turnTime"],
+            )
+        synced += 1
+    return synced
+
 
 # **5. 删除运动员比赛数据**
 def delete_player_result(db: Session, player_id: int, task_id: str):
