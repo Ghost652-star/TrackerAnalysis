@@ -1,0 +1,691 @@
+import torch  # 必须在 paddle 之前导入，否则 shm.dll 加载失败
+import math
+import time
+from typing import Optional
+from fastapi import UploadFile, File, BackgroundTasks, Form, Depends, Body
+from sqlalchemy.orm import Session
+from crud.association_crud import update_association, create_association, get_associations_by_playerId, \
+    get_associations_by_task
+from crud.player_results_crud import create_player_result, get_player_result, get_all_player_results, \
+    get_player_all_results
+from models.association import Association
+from models.task import Task
+from services.task_manager import task_manager
+from services.video_processor import process_video
+from services.player_data_manager import player_data_manager
+from services.annotation_manager import AnnotationManager
+from config import settings
+import uuid
+import logging
+from uuid import uuid4
+from fastapi.responses import JSONResponse
+import cv2
+import json
+import tempfile
+from pydantic import BaseModel
+from fastapi import HTTPException
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from zipfile import ZipFile
+import os
+from services.video_processor import process_annotations
+from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save,generate_annotated_video
+from services.association_database_action import generate_need_association_database, process_association_and_update_txt
+from models.base import Base, engine
+from crud.need_annotation_crud import get_annotations
+from models.base import SessionLocal
+from services.video_processor import generate_report_db
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from services.role_cluster import cluster_role_from_db
+from services.face_recognition_db import  match_image
+from crud.task_crud import  delete_task, update_task, get_task, get_all_tasks
+from models.annotation import Annotation
+
+Base.metadata.create_all(bind=engine)
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 或者 ["http://localhost:5175"] 仅允许你的前端地址
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/results", StaticFiles(directory=settings.RESULT_DIR), name="results")
+app.mount("/playerdatabase", StaticFiles(directory=os.path.join(settings.BASE_DIR, "playerdatabase")), name="playerdatabase")
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+'''
+上传视频
+'''
+@app.post("/api/upload")
+async def upload_video(
+        background_tasks: BackgroundTasks,
+        video: UploadFile = File(...),
+        margin: int = Form(...),
+        coordinates: str = Form(...)
+
+):
+
+    # 生成唯一任务ID
+    task_id = str(uuid.uuid4())
+    print(task_id)
+    logging.info(task_id)
+
+
+    # 保存上传的视频
+    video_path = settings.upload_path(f"{task_id}.mp4")
+
+    with open(video_path, "wb") as buffer:
+        buffer.write(await video.read())
+
+    # 初始化任务状态
+    task_manager.create_task(task_id, video_path, margin, coordinates)
+
+    # 启动后台任务处理视频
+    background_tasks.add_task(
+        process_video,
+        task_id,
+        video_path,
+        coordinates,  # 需转换为实际坐标格式（如JSON解析）
+        margin
+    )
+
+    return JSONResponse(
+        content={
+            "taskId": task_id
+        },
+        status_code=200,
+    )
+
+@app.get("/api/status/{task_id}")
+async def get_status(task_id: str):
+    task = task_manager.get_task(task_id)
+    if task== None:
+        return JSONResponse(status_code=404, content={"message": "Task not found"})
+    return {
+        "status": task.status,
+        "progress": task.progress,
+        "currentFrame": task.currentFrame
+    }
+
+
+@app.get("/api/fetchresult/{task_id}")
+async def fetch_result(task_id: str):
+    task = task_manager.get_task(task_id)
+    if task["status"] != "completed":
+        return JSONResponse(status_code=400, content={"message": "Task not completed"})
+
+    # 返回结果文件路径（示例）
+    result_dir = task["result_path"]
+    return {
+        "video": f"/results/{task_id}/processed_video.mp4",
+        # "images": [f"/results/{task_id}/frame_{i}.jpg" for i in range(task["current_frame"])],
+        "report": f"/results/{task_id}/report.md"
+    }
+
+
+
+@app.get("/api/download/pdf/{id}")
+async def download_pdf(id: str):
+    # 获取文件路径
+    file1_path = settings.result_path("reports", id, "Referee.md")
+    file2_path = settings.result_path("reports", id, "Player.md")
+    # 检查文件是否存在
+    if not os.path.exists(file1_path) or not os.path.exists(file2_path):
+        raise HTTPException(status_code=404, detail="One or more files not found")
+
+    # 创建临时压缩文件
+    with tempfile.NamedTemporaryFile(delete=False) as tmpzip:
+        zip_filename = tmpzip.name
+        with ZipFile(zip_filename, 'w') as zipf:
+            zipf.write(file1_path, os.path.basename(file1_path))
+            zipf.write(file2_path, os.path.basename(file2_path))
+
+    # 返回压缩包文件
+    return FileResponse(zip_filename, media_type="application/zip", filename=f"{id}_files.zip")
+
+
+# 获取所有player数据
+@app.get("/api/playerdata")
+async def get_player_data():
+    return player_data_manager.get_all_players()
+
+@app.get("/api/playerdata/{player_id}")
+async def get_player(player_id: int):
+    if player_id != 'null':
+        player = player_data_manager.get_player(player_id)
+    if player is None:
+        raise HTTPException(status_code=404, detail="Player not found")
+    return player
+
+@app.post("/api/playerdata/")
+async def add_player(player_name: str = Form(...),
+                     player_role: str = Form(...),
+                     video_uuids: Optional[str] = Form("[]"),  # 默认值为 "[]"
+                     player_photo: Optional[UploadFile] = File(None)  # 默认值为 None
+                     ):
+    video_uuids_list = json.loads(video_uuids)
+
+    # 生成唯一文件名
+    file_name = f"{uuid4().hex}{player_name}.jpg"
+    file_path = os.path.join(settings.BASE_DIR,"playerdatabase/photos", file_name)
+
+    # 保存图片文件
+    print(file_path)
+    print(player_photo)
+
+    if player_photo is not None:
+        with open(file_path, "wb") as file:
+            content = await player_photo.read()
+            file.write(content)
+    else:
+        file_path = ""
+    # 调用 PlayerDataManager 的 add_player 方法，保存图片路径
+
+    player_id = player_data_manager.add_player(
+        player_name=player_name,
+        player_image=file_path,  # 保存图片文件的路径
+        player_role=player_role,
+        video_uuids=video_uuids_list
+    )
+    return {"player_id": player_id}
+
+@app.delete("/api/playerdata/{player_id}")
+async def delete_player(player_id: int):
+    try:
+        player_data_manager.delete_player(player_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Player not found")
+    return {"detail": "Player deleted successfully"}
+
+
+@app.put("/api/playerdata/{playerId}")
+async def update_player(
+        playerId: int,
+        playerName: Optional[str] = Form(None),
+        playerRole: Optional[str] = Form(None),
+        videoUuids: Optional[str] = Form("[]"),  # 默认值为 "[]"
+        playerPhoto: Optional[UploadFile] = File(None)  # 默认值为 None
+):
+    # video_uuids_list = json.loads(videoUuids)
+    video_uuids_list = videoUuids
+
+    file_path = ""
+    if playerPhoto is not None:
+        # 生成唯一文件名
+        file_name = f"{uuid4().hex}{playerName}.jpg"
+        file_path = os.path.join(settings.BASE_DIR, "playerdatabase/photos", file_name)
+
+        # 保存图片文件
+        with open(file_path, "wb") as file:
+            content = await playerPhoto.read()
+            file.write(content)
+
+    # 调用 PlayerDataManager 的 update_player 方法，更新玩家信息
+    player_data_manager.update_player(
+        player_id=playerId,
+        player_name=playerName,
+        player_photo=file_path if playerPhoto else None,  # 只有提供新照片时才更新路径
+        player_role=playerRole,
+        video_uuids=video_uuids_list
+    )
+
+    return {"message": "Player updated successfully"}
+
+
+@app.get("/api/task/{task_id}/annotations")
+async def get_annotation(task_id: str, db: Session = Depends(get_db)):
+    """获取当前需要标注的项"""
+    # # 初始化 AnnotationManager
+    # annotation_manager = AnnotationManager(task_id=task_id, base_dir=settings.BASE_DIR)
+    # # 直接返回整个 need_annotation.json 文件内容
+    # need_annotation_file = annotation_manager.need_annotation_file
+    # # 如果文件不存在，返回错误
+    # if not os.path.exists(need_annotation_file):
+    #     raise HTTPException(status_code=404, detail="Annotation data not found")
+    # with open(need_annotation_file, "r", encoding="utf-8") as file:
+    #     data = json.load(file)
+    # return data  # 返回所有需要标注的数据（`need_annotation.json`）
+
+    # 分配角色
+    cluster_role_from_db(db, task_id)
+
+    annotations = get_annotations(db , task_id)
+    if not annotations:
+        raise HTTPException(status_code=404, detail="No annotations found")
+
+    # 生成 JSON 结构
+    response_data = {
+        "total_annotations": len(annotations),
+        "annotations": {}
+    }
+    # 初始化 AnnotationManager
+    annotation_manager = AnnotationManager(task_id=task_id)
+
+    for index, a in enumerate(annotations):
+        response_data["annotations"][str(a.annotationId)] = {
+            "frame_id": a.frameId,
+            "track_id": a.trackId,
+            "tlwh": a.tlwh,  # 直接存储 JSON 格式的 tlwh
+            "frame_path": a.framePath,
+            "target_image_path": a.targetImagePath,
+            "role_predict": a.predict_role,
+            "status": a.status
+        }
+        # upload_annotation(task_id,str(a.annotationId),AnnotationUpdate(action="keep_new", role=a.predict_role))
+        # 把annotation初始化为keep_new
+        result = {"action": "keep_new", "assigned_track_id": None, "role": a.predict_role}
+        annotation_manager.upload_annotation(str(a.annotationId), result)
+        # time.sleep(0.1)
+    return response_data
+
+
+# 定义 Pydantic 模型用于解析 JSON Body
+class AnnotationUpdate(BaseModel):
+    action: Optional[str] = 'keep_new'
+    assigned_track_id: Optional[int] = None
+    role: Optional[str] = None
+
+@app.put("/api/task/{task_id}/annotations/{key}")
+def upload_annotation(
+    task_id: str,
+    key: str,
+    data: Optional[AnnotationUpdate] = Body(None)  # 让 FastAPI 解析 JSON 请求体，默认为 None
+):
+    """提交标注结果"""
+    # 初始化 AnnotationManager
+    annotation_manager = AnnotationManager(task_id=task_id)
+    # 更新标注结果
+    result = {"action": data.action, "assigned_track_id": data.assigned_track_id, "role": data.role}
+    update_result = annotation_manager.upload_annotation(key, result)
+
+    if not update_result:
+        raise HTTPException(status_code=404, detail="Annotation not found")
+    return {"message": "Annotation updated successfully"}
+
+@app.post("/api/task/{task_id}/complete_annotation")
+async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
+    """
+    标注完成后，处理 cropped_anno.txt 并生成 cleaned 和 filled 文件。
+    """
+    try:
+        cropped_anno_cleaned_file = process_annotations(task_id)
+        clean_filter_fill_save(cropped_anno_cleaned_file)
+        # 生成视频
+        video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
+        background_tasks.add_task(generate_annotated_video, task_id, video_path)
+        # generate_need_association_database(task_id, settings.BASE_DIR)
+        # 生成报告
+        # 将 `generate_report` 任务放到后台执行，不阻塞 API
+        background_tasks.add_task(generate_report_db, task_id)
+        return {"message": "Annotation processing started, report generation is running in background."}
+
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/task/{task_id}/need_association_database")
+async def get_need_association_database(task_id: str,target_team: Optional[str] = Form(None) ,db: Session = Depends(get_db)):
+    """
+    获取 `need_association_database.json`，返回需要关联数据库的角色列表。
+    """
+    need_association_data = generate_need_association_database(task_id)
+
+    # 读取数据库 player 数据
+    player_data = player_data_manager.get_all_players()
+    # 生成图像路径 -> playerId 映射
+    known_image_map = {player["playerPhoto"]: player["playerId"] for player in player_data}
+
+    # 按照role["role"]划分为两个列表，分别是Red Player和Blue Player
+    red_player_list = []
+    blue_player_list = []
+    for role in need_association_data["unassigned_roles"]:
+        # 初始化 predict_player_id 和 similarity
+        role["predict_player_id"] = None
+        role["similarity"] = None
+
+        if role["role"] == "Red Player":
+            red_player_list.append(role)
+        elif role["role"] == "Blue Player":
+            blue_player_list.append(role)
+    # 为每个角色匹配数据库中的 player_id，red_player_list和blue_player_list分别匹配
+    if target_team == "Red":
+        for role in red_player_list:
+            track_image_path = role["target_image_path"]
+            best_match, best_score = match_image(track_image_path, list(known_image_map.keys()))
+
+            print(f"best_match: {best_match}, best_score: {best_score}")
+
+            if best_score < 0.5 :
+                role["predict_player_id"] = None
+                role["similarity"] = None
+            else:
+                role["predict_player_id"] = known_image_map[best_match]
+                role["similarity"] = float(best_score)
+        # 两两比较，如果有相同的playerId，选择相似度最高的
+        for role in red_player_list:
+            if role["predict_player_id"] is not None:
+                for role2 in red_player_list:
+                    if role2["predict_player_id"] is not None and role["predict_player_id"] == role2["predict_player_id"]:
+                        if role["similarity"] < role2["similarity"]:
+                            role["predict_player_id"] = None
+                            role["similarity"] = -1
+                            break
+    elif target_team == "Blue":
+        for role in blue_player_list:
+            track_image_path = role["target_image_path"]
+            best_match, best_score = match_image(track_image_path, list(known_image_map.keys()))
+
+            print(f"best_match: {best_match}, best_score: {best_score}")
+
+            if best_score < 0.5 :
+                role["predict_player_id"] = None
+                role["similarity"] = None
+            else:
+                role["predict_player_id"] = known_image_map[best_match]
+                role["similarity"] = float(best_score)
+        for role in blue_player_list:
+            if role["predict_player_id"] is not None:
+                for role2 in blue_player_list:
+                    if role2["predict_player_id"] is not None and role["predict_player_id"] == role2["predict_player_id"]:
+                        if role["similarity"] < role2["similarity"]:
+                            role["predict_player_id"] = None
+                            role["similarity"] = -1
+                            break
+
+    # 默认使用这些预测playerId和trackId进行数据库关联，用户可以手动修改关联表。
+    for role in need_association_data["unassigned_roles"]:
+        # 如果role["predict_player_id"]存在
+        if role["predict_player_id"] is not None:
+            await associate_database(task_id, role["track_id"], role["predict_player_id"], db)
+            await update_player_uuid(role["predict_player_id"], db)
+
+    return need_association_data
+
+# 根据association database更新player的uuid
+@app.post("/api/task/{task_id}/update_player_uuid")
+async def update_player_uuid(player_id: int, db: Session = Depends(get_db)):
+    # 只要taskId列，转换成列表
+    uuids = [a.taskId for a in get_associations_by_playerId(db, player_id)]
+    print('update uuids',player_id, uuids)
+    player_data_manager.update_player(
+        player_id=player_id,
+        video_uuids=uuids
+    )
+    return {"message": "Player UUIDs updated successfully"}
+
+
+@app.post("/api/task/{task_id}/associate_database")
+async def associate_database(task_id: str, track_id: str = Form(...), player_id: str = Form(...),db: Session = Depends(get_db)):
+    """
+        关联数据库，将 `track_id` 绑定到 `player_id` 并存入 `associations` 表。
+        - 如果 `track_id` 之前已经关联过，则更新 `player_id`
+        - 如果 `track_id` 之前没有关联，则创建新的关联
+        """
+
+    # 查询是否已有该 `track_id` 关联
+    existing_association = db.query(Association).filter(
+        Association.taskId == task_id,
+        Association.trackId == track_id
+    ).first()
+
+    if existing_association:
+        # 更新已有关联
+        update_association(db, existing_association.id, player_id)
+        return {"message": "Association updated successfully", "association_id": existing_association.id}
+    else:
+        # 创建新的关联
+        new_association = create_association(db, task_id, track_id, player_id)
+        return {"message": "Association created successfully", "association_id": new_association.id}
+
+@app.post("/api/task/{task_id}/add_player_results")
+async def add_player_results(task_id: str,db: Session = Depends(get_db)):
+
+    with open(settings.result_path("data", task_id, "player_context.json"), "r") as file:
+        player_context = json.load(file)
+    annotations = db.query(Association).filter(Association.taskId == task_id).all()
+
+    # 1. 获取该任务下所有轨迹与球员的关联数据
+    # associations = get_associations_by_task(db, task_id)
+
+    # 2. 合并 team1 和 team2 的数据
+    team1_data = player_context.get("team1", {})
+    team2_data = player_context.get("team2", {})
+    # 将两部分数据合并到一个字典中
+    players_data = {}
+    players_data.update(team1_data)
+    players_data.update(team2_data)
+
+    # 3. 遍历关联数据，根据 track_id 提取对应的字段，并调用创建函数
+    for assoc in annotations:
+        # 根据关联中的 track_id 构造前缀，比如 track_id 为 1 则前缀为 "player1"
+        prefix = f"player{assoc.trackId}"
+
+        # 从合并字典中获取对应字段
+        track_path = players_data.get(prefix + "_trajectory_img")
+        heat_map_path = players_data.get(prefix + "_heatmap_img")
+        total_movement = players_data.get(prefix + "_total_distance")
+        change_direction_times = players_data.get(prefix + "_direction_changes")
+
+        # 这里我们使用同一字段作为 speedList 和 accelerationList
+        speed_list_img = players_data.get(prefix + "_speed_acceleration_img")
+        acceleration_list_img = players_data.get(prefix + "_speed_acceleration_img")
+
+        speed_list = players_data.get(prefix + "_speeds")
+        acceleration_list = players_data.get(prefix + "_acceleration")
+
+        high_intensity_running_time = players_data.get(prefix + "_high_intensity_time")
+        turn_time = players_data.get(prefix + "_relative_react_time")
+
+        # 调用创建运动员比赛数据的函数，将数据写入数据库
+        create_player_result(
+            db=db,
+            player_id=assoc.playerId,  # Association 表中的 player_id
+            task_id=task_id,
+            track_path=track_path,
+            total_movement=total_movement,
+            change_direction_times=change_direction_times,
+            speed_list=speed_list,
+            acceleration_list=acceleration_list,
+            high_intensity_running_time=high_intensity_running_time,
+            heat_map_path=heat_map_path,
+            # turn_time=0.0 if math.isnan(turn_time) else turn_time
+        )
+
+
+@app.post("/api/task/{task_id}/complete_association")
+async def process_association_and_update_txt_api(task_id: str,background_tasks: BackgroundTasks):
+    """
+    更新 `cropped_anno_filled.txt` 中的 `track_id`，将其映射到数据库中的 `player_id`。
+    """
+    try:
+        # await add_player_results(task_id)
+        process_association_and_update_txt(task_id)
+        # 生成视频
+        video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
+        background_tasks.add_task(
+            generate_annotated_video,
+            task_id,
+            video_path,
+            filled_anno_file='cropped_anno_filled_associate.txt',
+        )
+
+        return {"message": "✅ Successfully processed association and updated txt file."}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/task/{task_id}/frame/{frame_number}")
+async def get_video_frame(task_id: str, frame_number: int, db: Session = Depends(get_db)):
+    """
+    获取任务的原始视频第 `frame_number` 帧，并返回图片文件
+    """
+    # 查询 `taskId` 对应的原始视频路径
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    video_path = task.videoPath  # 确保 `tasks` 表中有 `videoPath` 字段
+    if not os.path.exists(video_path):
+        raise HTTPException(status_code=404, detail="Video file not found")
+
+    # 读取视频
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        raise HTTPException(status_code=500, detail="Failed to open video")
+
+    # 获取视频总帧数
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if frame_number < 0 or frame_number >= total_frames:
+        raise HTTPException(status_code=400, detail=f"Frame number out of range (0-{total_frames-1})")
+
+    # 设置读取帧
+    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
+    ret, frame = cap.read()
+    cap.release()
+
+    if not ret:
+        raise HTTPException(status_code=500, detail="Failed to read frame")
+
+    # 保存临时图片
+    path = settings.result_path("imgs", task_id)
+    os.makedirs(path, exist_ok=True)
+    frame_path = os.path.join(path, f"raw_frame_{frame_number}.jpg")
+    cv2.imwrite(frame_path, frame)
+
+    return {"task_id":task_id,"frame_number":frame_number,"frame_path": frame_path}
+
+# 任务管理
+@app.get("/api/tasks")
+async def get_all_tasks_api(db: Session = Depends(get_db)):
+    """
+    获取所有任务
+    """
+    return get_all_tasks(db)
+
+@app.get("/api/task/{task_id}")
+async def get_task_api(task_id: str, db: Session = Depends(get_db)):
+    """
+    获取指定任务
+    """
+    task = get_task(db, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    # return {
+    #     "video_path": task.videoPath,
+    #     "status": task.status,
+    #     "progress": task.progress,
+    #     "current_frame": task.currentFrame,
+    #     "result_path": task.resultPath
+    # }
+    return task
+
+@app.delete("/api/task/{task_id}")
+async def delete_task_api(task_id: str, db: Session = Depends(get_db)):
+    """
+    删除任务
+    """
+    task = delete_task(db, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    return {"message": "Task deleted successfully"}
+
+@app.put("/api/task/{taskId}")
+async def update_task_api(
+    taskId: str,
+    videoPath: Optional[str] = Form(None),
+    status: Optional[str] = Form(None),
+    progress: Optional[int] = Form(None),
+    currentFrame: Optional[int] = Form(None),
+    resultPath: Optional[str] = Form(None),
+    contestName: Optional[str] = Form(None),
+    db: Session = Depends(get_db)
+):
+    update_task(db, taskId, videoPath, status, progress, currentFrame, resultPath, contestName)
+    return {"message": "Task updated successfully"}
+
+
+@app.get("/api/player/{player_id}/task/{task_id}")
+async def get_player_result_api(player_id: int, task_id: str, db: Session = Depends(get_db)):
+    """
+    获取指定运动员的特定比赛数据
+    """
+    result = get_player_result(db, player_id, task_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Player result not found")
+
+    return {
+        "player_id": result.playerId,
+        "task_id": result.taskId,
+        "track_path": result.trackPath,
+        "total_movement": result.totalMovement,
+        "change_direction_times": result.changeDirectionTimes,
+        "speed_list": result.speedList,
+        "acceleration_list": result.accelerationList,
+        "high_intensity_running_time": result.highIntensityRunningTime,
+        "heat_map_path": result.heatMapPath,
+        "turn_time": result.turnTime
+    }
+
+
+@app.get("/api/players/results")
+async def get_all_player_results_api(db: Session = Depends(get_db)):
+    """
+    获取所有运动员的比赛数据
+    """
+    results = get_all_player_results(db)
+    return [
+        {
+            "player_id": result.playerId,
+            "task_id": result.taskId,
+            "track_path": result.trackPath,
+            "total_movement": result.totalMovement,
+            "change_direction_times": result.changeDirectionTimes,
+            "speed_list": result.speedList,
+            "acceleration_list": result.accelerationList,
+            "high_intensity_running_time": result.highIntensityRunningTime,
+            "heat_map_path": result.heatMapPath,
+            "turn_time": result.turnTime
+        }
+        for result in results
+    ]
+
+
+@app.get("/api/player/{player_id}/results")
+async def get_player_all_results_api(player_id: int, db: Session = Depends(get_db)):
+    """
+    获取某个运动员的所有比赛数据
+    """
+    results = get_player_all_results(db, player_id)
+    return [
+        {
+            "player_id": result.playerId,
+            "task_id": result.taskId,
+            "track_path": result.trackPath,
+            "total_movement": result.totalMovement,
+            "change_direction_times": result.changeDirectionTimes,
+            "speed_list": result.speedList,
+            "acceleration_list": result.accelerationList,
+            "high_intensity_running_time": result.highIntensityRunningTime,
+            "heat_map_path": result.heatMapPath,
+            "turn_time": result.turnTime
+        }
+        for result in results
+    ]
+if __name__ == "__main__":
+
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8001, log_level="info")
+

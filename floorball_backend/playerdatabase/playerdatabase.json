@@ -1,0 +1,192 @@
+{
+    "players": [
+        {
+            "playerId": 6,
+            "playerName": "Amy",
+            "playerPhoto": "D:/\u5927\u5b66/\u4eba\u5de5\u667a\u80fd\u5de5\u7a0b\u5b9e\u8bad/2024AIPracticeHomework/floorball_tracing/playerdatabase/photos\\584a93f7cc214320b33945405c20ab5bAmy",
+            "playerRole": "Player",
+            "videoUuids": [
+                "1",
+                "2"
+            ]
+        },
+        {
+            "playerId": 119,
+            "playerName": "3",
+            "playerPhoto": "",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 120,
+            "playerName": "3",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\2827af3aea304196893f7a449151c91a3.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 121,
+            "playerName": "1",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\53c08e0958ea4e15949d49038d2a51851.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 122,
+            "playerName": "3",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\d3453ca40f0e407a8b12ad1e9ceb65403.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 123,
+            "playerName": "1",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\48ba72e7f4d342bba59aa3b56a92adec1.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 124,
+            "playerName": "2",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\93b27d57e14145bcbfcdbf7b29fc2d082.jpg",
+            "playerRole": "BluePlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 125,
+            "playerName": "yixi",
+            "playerPhoto": "",
+            "playerRole": "Player",
+            "videoUuids": [
+                "3"
+            ]
+        },
+        {
+            "playerId": 126,
+            "playerName": "2",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\b645a47d349844fbaf01f3976f62c1e32.jpg",
+            "playerRole": "BluePlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 127,
+            "playerName": "2",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\f37b4f19d43f416ebb80be2db50d0ee32.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 128,
+            "playerName": "2",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\eda04d3035224b2f9ed17006ca5540e62.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 129,
+            "playerName": "1",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\2d4cf57fed2a4b55b8703c602d38edaa1.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 130,
+            "playerName": "3",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\8e67902da50f4d8e91651e93f0e24cc33.jpg",
+            "playerRole": "RedPlayer",
+            "videoUuids": []
+        },
+        {
+            "playerId": 193,
+            "playerName": "\u65b0\u8fd0\u52a8\u5458",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\fe00673299c24b7281ebf577c7a9bcc9\u65b0\u8fd0\u52a8\u5458.jpg",
+            "playerRole": "Red Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 195,
+            "playerName": "\u65b0\u8fd0\u52a8\u5458",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\0a48083ec56247c683846061dcc3b0d9\u65b0\u8fd0\u52a8\u5458.jpg",
+            "playerRole": "Red GoalKeeper",
+            "videoUuids": []
+        },
+        {
+            "playerId": 206,
+            "playerName": "\u65b0\u8fd0\u52a8\u5458",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\68b54fbc8fd04ab8868e73fd2c67ea08\u65b0\u8fd0\u52a8\u5458.jpg",
+            "playerRole": "Red Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 218,
+            "playerName": "4",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\a8740e7ac761436eba2f50c5f50204234.jpg",
+            "playerRole": "Red GoalKeeper",
+            "videoUuids": []
+        },
+        {
+            "playerId": 1,
+            "playerName": "\u65b0\u589e\u961f\u54581",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\84aae8fc47574185ae259c82e96cf2b0\u65b0\u589e\u961f\u54581.jpg",
+            "playerRole": "Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 2,
+            "playerName": "\u65b0\u589e\u961f\u54582",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\150e257645da4fc68ebe2f5efe652dc7\u65b0\u589e\u961f\u54582.jpg",
+            "playerRole": "Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 3,
+            "playerName": "\u65b0\u589e\u961f\u54583",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\06754a2a10e54db48453d54889aabb5e\u65b0\u589e\u961f\u54583.jpg",
+            "playerRole": "Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 4,
+            "playerName": "\u65b0\u589e\u961f\u54584",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\407a4411fda5472cbc94fd3fd73c6d52\u65b0\u589e\u961f\u54584.jpg",
+            "playerRole": "Goalkeeper",
+            "videoUuids": []
+        },
+        {
+            "playerId": 1,
+            "playerName": "\u65b0\u589e\u961f\u54581",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\993c9ac5413a4d3b996d124aeb7c93c7\u65b0\u589e\u961f\u54581.jpg",
+            "playerRole": "Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 2,
+            "playerName": "\u65b0\u589e\u961f\u54582",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\73a9a4035cdc4ff297b51ad0efd690b5\u65b0\u589e\u961f\u54582.jpg",
+            "playerRole": "Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 3,
+            "playerName": "\u65b0\u589e\u961f\u54583",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\0b527c61c9c34744ad69ee62047a7b32\u65b0\u589e\u961f\u54583.jpg",
+            "playerRole": "Blue Player",
+            "videoUuids": []
+        },
+        {
+            "playerId": 4,
+            "playerName": "\u65b0\u589e\u961f\u54584",
+            "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\98401dd81ac84e0781745b48832c89de\u65b0\u589e\u961f\u54584.jpg",
+            "playerRole": "Goalkeeper",
+            "videoUuids": []
+        },
+        {
+            "playerId": 1,
+            "playerName": "\u738b\u7476",
+            "playerPhoto": "D:/university/2024AIPracticeHomework/floorball_backend/playerdatabase/photos\\7e2b54332a3b41849b12cabad5318bde\u738b\u7476.jpg",
+            "playerRole": "Red Player",
+            "videoUuids": []
+        }
+    ],
+    "next_player_id": 205
+}

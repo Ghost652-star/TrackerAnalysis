@@ -1,0 +1,43 @@
+# ========== IDE & 工具 ==========
+.idea/
+.vscode/
+.claude/
+
+# ========== 虚拟环境 & 依赖 ==========
+venv/
+venv_complete/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# ========== 运行时数据 ==========
+uploads/
+results/
+input/
+*.db
+*.sqlite
+
+# ========== 媒体文件 ==========
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# ========== 前端构建产物 ==========
+dist/
+.turbo/
+*.local
+
+# ========== 临时文件 ==========
+*.log
+*.bak
+.gitattributes
+.claude.md
+AGENTS.md
+
+# ========== 大模型文件 ==========
+*.pkl
+*.pickle
+*.tar
+*.tar.gz

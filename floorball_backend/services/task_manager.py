@@ -1,0 +1,120 @@
+import datetime
+from collections import defaultdict
+import os
+from config import settings
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+from models.task import Task
+from models.base import SessionLocal
+
+class TaskManager:
+    def __init__(self):
+        self.tasks = defaultdict(dict)  # {task_id: {status, progress, current_frame, result_path}}
+        reports_dir = settings.result_path("reports")
+        if not os.path.isdir(reports_dir):
+            return
+        all_task_ids = os.listdir(reports_dir)
+        for task_id in all_task_ids:
+            self.tasks[task_id] = {
+                "status": "completed",
+                "progress": 100.0,
+                "current_frame": 0,
+                "result_path": f"/results/reports/{task_id}"
+            }
+
+        # 如果sql，不需要这个初始化
+
+    def create_task(self, task_id:str,video_path: str,margin:int,coordinates:str):
+        # sql操作
+        db = SessionLocal()
+
+        currentTime = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+
+        new_task = Task(taskId=task_id,
+                        videoPath=video_path,
+                        status="pending",
+                        progress=0,
+                        currentFrame=0,
+                        contestName=task_id,
+                        taskTime=currentTime,
+                        margin=margin,
+                        coordinates=coordinates)
+        try:
+            db.add(new_task)
+            db.commit()
+            db.refresh(new_task)
+            self.tasks[new_task.taskId] = {
+                "status": "pending",
+                "progress": 0.0,
+                "current_frame": 0,
+                "result_path": None
+            }
+            return new_task.taskId  # 返回任务 ID
+        except SQLAlchemyError as e:
+            db.rollback()
+            print(f"数据库错误: {e}")
+            return None
+        finally:
+            db.close()
+
+    def update_progress(self, task_id, current_frame, total_frames,status):
+        progress = (current_frame / total_frames) * 100
+        self.tasks[task_id]["status"] = status
+        self.tasks[task_id]["progress"] = round(progress, 2)
+        self.tasks[task_id]["current_frame"] = current_frame
+
+        # sql
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if not task:
+                return False
+            progress = (current_frame / total_frames) * 100
+            task.status = status
+            task.progress = round(progress, 2)
+            task.currentFrame = current_frame
+            db.commit()
+            return True
+        except SQLAlchemyError as e:
+            db.rollback()
+            print(f"数据库错误: {e}")
+            return False
+        finally:
+            db.close()
+
+
+    def complete_task(self, task_id, result_path):
+        self.tasks[task_id]["status"] = "completed"
+        self.tasks[task_id]["result_path"] = result_path
+
+        # sql
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if not task:
+                return False
+            task.status = "completed"
+            task.resultPath = result_path
+            db.commit()
+            return True
+        except SQLAlchemyError as e:
+            db.rollback()
+            print(f"数据库错误: {e}")
+            return False
+        finally:
+            db.close()
+
+    def get_task(self, task_id):
+        # sql
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            return task if task else None
+        except SQLAlchemyError as e:
+            print(f"数据库错误: {e}")
+            return None
+        finally:
+            db.close()
+
+task_manager = TaskManager()  # 全局单例
