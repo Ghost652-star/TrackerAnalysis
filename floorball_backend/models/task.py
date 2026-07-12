@@ -13,4 +13,5 @@ class Task(Base):
     contestName = Column(String(100), default=None)
     taskTime = Column(String(100), default=None)
     margin = Column(Integer, default=None)
-    coordinates = Column(String(100), default=None)
+    # keyframe calibration JSON can be large; must not be String(100)
+    coordinates = Column(Text, default=None)

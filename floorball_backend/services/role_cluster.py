@@ -6,7 +6,6 @@ from sklearn.cluster import KMeans
 import os
 from collections import defaultdict
 from sqlalchemy.orm import Session
-from itertools import combinations
 from crud.need_annotation_crud import get_annotations, update_predict_role
 from models.base import SessionLocal
 from PIL import Image
@@ -131,24 +130,23 @@ def cluster_players(players, n_clusters=3, n_colors=5):
 
     return valid_players
 
-# 3. 提取守门员
-def extract_goalkeepers(annotations):
+# 3. 过滤场地外的标注（篮球无守门员，不再提取）
+def filter_out_of_court(annotations):
     """
-    提取守门员
+    过滤掉中心点落在标定场地外的标注
     :param annotations: 所有标注数据
-    :return: 守门员列表和球员列表
+    :return: (场内球员列表, 场外ignore列表)
     """
     task_id = annotations[0].taskId
-    # 连接数据库
     db = SessionLocal()
-    task = get_task(db, task_id)
-    coordinates = task['coordinates']
-    coordinates_data = json.loads(coordinates)
-    # 计算coordinates_data四个点的x_max,x_min,y_max,y_min
-    x_max = max(coordinates_data[0]['x'], coordinates_data[1]['x'], coordinates_data[2]['x'], coordinates_data[3]['x'])
-    x_min = min(coordinates_data[0]['x'], coordinates_data[1]['x'], coordinates_data[2]['x'], coordinates_data[3]['x'])
-    y_max = max(coordinates_data[0]['y'], coordinates_data[1]['y'], coordinates_data[2]['y'], coordinates_data[3]['y'])
-    y_min = min(coordinates_data[0]['y'], coordinates_data[1]['y'], coordinates_data[2]['y'], coordinates_data[3]['y'])
+    try:
+        task = get_task(db, task_id)
+        if not task or not task.get("coordinates"):
+            raise ValueError(f"task/coordinates missing for {task_id}")
+        from services.homography import court_axis_bounds
+        x_max, x_min, y_max, y_min = court_axis_bounds(task["coordinates"])
+    finally:
+        db.close()
 
     ignore_roles = []
     for annotation in annotations:
@@ -156,58 +154,19 @@ def extract_goalkeepers(annotations):
         x, y, w, h = tlwh
         center_x = x + w / 2
         center_y = y + h / 2
-        # 判断是否在coordinates_data的范围内
         if center_x < x_min or center_x > x_max or center_y < y_min or center_y > y_max:
             annotation.predict_role = "ignore"
             ignore_roles.append(annotation)
             continue
 
-        # 主要颜色为绿色的设置为ignore
-        # image_path = annotation.targetImagePath
-        # dominant_colors, dominant_colors_fre= get_most_common_color(image_path)
-        # if dominant_colors is not None and dominant_colors_fre > 0.5:
-        #     if is_color_close(dominant_colors, [124, 126, 123], threshold=10):
-        #         annotation.predict_role = "ignore"
-        #         ignore_roles.append(annotation)
-
-    annotations = [ann for ann in annotations if ann not in ignore_roles]  # 移除 ignore 角色
-
-    goalkeepers = []
-    players = annotations.copy()  # 复制一份作为球员列表
-
-    # 计算所有角色之间的相对距离
-    distances = []
-    for (ann1, ann2) in combinations(annotations, 2):
-        x1, y1, w1, h1 = ann1.tlwh
-        x2, y2, w2, h2 = ann2.tlwh
-        center_x1 = x1 + w1 / 2
-        center_y1 = y1 + h1 / 2
-        center_x2 = x2 + w2 / 2
-        center_y2 = y2 + h2 / 2
-
-        # 计算相对 x 距离和 y 距离
-        dx = abs(center_x1 - center_x2)  # x 距离
-        dy = abs(center_y1 - center_y2)  # y 距离
-        distances.append((ann1, ann2, dx, dy))
-
-    # 按照 x 距离从大到小排序，y 距离从小到大排序
-    distances.sort(key=lambda x: (-x[2], x[3]))  # 先按 x 距离降序，再按 y 距离升序
-
-    # 选择最合适的一对作为守门员
-    if distances:
-        best_pair = distances[0]  # 选择 x 距离最大且 y 距离最小的一对
-        goalkeepers.extend([best_pair[0], best_pair[1]])  # 添加到守门员列表
-        players.remove(best_pair[0])  # 从球员列表中移除
-        players.remove(best_pair[1])  # 从球员列表中移除
-
-    return goalkeepers, players, ignore_roles
+    players = [ann for ann in annotations if ann not in ignore_roles]
+    return players, ignore_roles
 
 # 4. 标记角色
-def assign_roles(players, goalkeepers):
+def assign_roles(players):
     """
-    标记角色
-    :param players: 球员列表
-    :param goalkeepers: 守门员列表
+    根据聚类结果标记角色（篮球只有红队/蓝队/裁判，无守门员）
+    :param players: 场内球员列表
     """
     # 统计每个聚类的数量
     cluster_counts = {}
@@ -232,15 +191,6 @@ def assign_roles(players, goalkeepers):
         elif player.cluster == blueplayer_cluster:
             player.predict_role = "Blue Player"
 
-    # 标记守门员
-    for goalkeeper in goalkeepers:
-        x, y, w, h = goalkeeper.tlwh
-        center_x = x + w / 2
-        if center_x < 500:  # 根据实际情况调整阈值
-            goalkeeper.predict_role = "Blue GoalKeeper"
-        else:
-            goalkeeper.predict_role = "Red GoalKeeper"
-
 # 5. 主函数
 def cluster_role_from_db(db: Session, task_id: str):
     """
@@ -252,22 +202,19 @@ def cluster_role_from_db(db: Session, task_id: str):
     # 获取所有任务
     annotations = get_annotations(db, task_id)
 
-    # 提取守门员和球员
-    goalkeepers, players, ignore_roles = extract_goalkeepers(annotations)
+    # 过滤场地外的标注（篮球无守门员）
+    players, ignore_roles = filter_out_of_court(annotations)
 
     # 聚类球员
     players = cluster_players(players, n_clusters=3, n_colors=5)
 
     # 标记角色
-    assign_roles(players, goalkeepers)
+    assign_roles(players)
 
-    # 把players，goalkeepers，ignore_roles的predict_role写到annotations里
+    # 把players和ignore_roles的predict_role写到annotations里
     for player in players:
         if hasattr(player, "predict_role"):
             update_predict_role(db, player.annotationId, player.predict_role)
-    for goalkeeper in goalkeepers:
-        if hasattr(goalkeeper, "predict_role"):
-            update_predict_role(db, goalkeeper.annotationId, goalkeeper.predict_role)
     for ignore_role in ignore_roles:
         if hasattr(ignore_role, "predict_role"):
             update_predict_role(db, ignore_role.annotationId, ignore_role.predict_role)

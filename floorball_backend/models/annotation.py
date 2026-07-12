@@ -15,4 +15,4 @@ class Annotation(Base):
 
     action = Column(String(50), nullable=False) # 标注类型（如 "assign", "keep_new", "ignore"）
     assignedTrackId = Column(Integer)
-    role = Column(String(50)) # 标注人员角色 角色Red Player、Blue Player、Referee、Red Goalkeeper、Blue Goalkeeper，一般keep_new时候填写
+    role = Column(String(50)) # 标注人员角色 Red Player、Blue Player、Referee，一般keep_new时候填写

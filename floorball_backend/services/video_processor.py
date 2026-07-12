@@ -7,6 +7,12 @@ import uuid
 
 from crud.player_results_crud import sync_player_results_from_context
 from services.task_manager import task_manager
+from services.homography import (
+    parse_calibration,
+    get_matrix,
+    nearest_keyframe_points,
+    remap_keyframe_times,
+)
 import json
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import process_role_data, get_video_info, init
@@ -187,14 +193,12 @@ class process_video_tools():
         self.video_width = None
         self.fps = None
         self.wrapMatrix = None
+        self.keyframes = []
+        self.points = []
         if coordinates != '':
-            data = json.loads(coordinates)
-
-            # 提取坐标并保存到列表中
-            self.points = [(point["x"], point["y"]) for point in data]
-
-            # 打印结果
-            print("解析后的坐标列表：", self.points)
+            self.keyframes = parse_calibration(coordinates)
+            self.points = list(self.keyframes[0]["points"])
+            print("解析后的关键帧标定：", self.keyframes)
 
         self.video_path = settings.upload_path(f"{task_id}.mp4")
 
@@ -231,6 +235,11 @@ class process_video_tools():
 
     def add_border_to_video(self):
         self.open_video_file()
+        # Remap keyframe times using real FPS once video metadata is known
+        if self.keyframes and self.fps:
+            self.keyframes = remap_keyframe_times(self.keyframes, self.fps)
+            self.points = list(self.keyframes[0]["points"])
+            print("关键帧按真实帧率重映射后：", self.keyframes)
         border_width = self.margin
         # 获取视频的帧宽高和帧率，用于初始化 VideoWriter
 
@@ -287,22 +296,19 @@ class process_video_tools():
         frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fps = cap.get(cv2.CAP_PROP_FPS)
 
-        # Define the crop_frame function
-        polygon = self.get_scaled_polygon()
-
-        def crop_frame(frame):
-            # Create a black mask
+        def crop_frame(frame, frame_idx):
+            # MVP: nearest keyframe polygon (not interpolated) for mask
+            if self.keyframes:
+                pts = nearest_keyframe_points(self.keyframes, frame_idx)
+            else:
+                pts = self.points
+            polygon = np.array([(int(p[0]), int(p[1])) for p in pts], dtype=np.int32)
             mask = np.zeros((frame_height, frame_width), dtype=np.uint8)
-            # Fill the polygon area with white
             cv2.fillPoly(mask, [polygon], 255)
-            # Keep the content inside the mask
             cropped = cv2.bitwise_and(frame, frame, mask=mask)
-            # Create a gray background
             gray_background = np.full_like(frame, 128)
-            # Use the inverted mask to overlay the background
             inverted_mask = cv2.bitwise_not(mask)
             result = cv2.bitwise_and(gray_background, gray_background, mask=inverted_mask)
-            # Add the cropped content back to the result
             result = cv2.add(result, cropped)
             return result
 
@@ -321,8 +327,9 @@ class process_video_tools():
                 if not ret:
                     break
                 task_manager.update_progress(self.task_id, current_frame, total_frames, "cropping")
+                frame_idx = current_frame - 1  # 0-based
                 current_frame += 1
-                processed_frame = crop_frame(frame)
+                processed_frame = crop_frame(frame, frame_idx)
                 out.write(processed_frame)
                 pbar.update(1)  # 更新进度条
 
@@ -334,19 +341,18 @@ class process_video_tools():
 
     '''
     ###
-    生成透视变换矩阵
+    生成透视变换矩阵（兼容：用首个关键帧缓存 wrapMatrix）
     '''
 
     def process_video(self):
-        # 交换后两个点的位置
-        self.points[2], self.points[3] = self.points[3], self.points[2]
-        src_points = np.array(self.points, dtype=np.float32)
-        dst_points = np.array(
-            [[0, 0], [self.video_width, 0], [0, self.video_height], [self.video_width, self.video_height]],
-            dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(src_points, dst_points)
-        self.wrapMatrix = matrix
-        self.points[2], self.points[3] = self.points[3], self.points[2]
+        if not self.keyframes and self.points:
+            self.keyframes = [{"frame": 0, "points": list(self.points)}]
+        if not self.keyframes:
+            raise ValueError("no calibration keyframes")
+        self.wrapMatrix = get_matrix(
+            self.keyframes, self.keyframes[0]["frame"], self.video_width, self.video_height
+        )
+        self.points = list(self.keyframes[0]["points"])
 
     '''
     ###
@@ -397,15 +403,9 @@ class process_video_tools():
                 # 如果是新键值，分配随机颜色
                 if key not in self.color_map:
                     if 'Red' in self.id_to_role[key]:
-                        if 'keeper' in self.id_to_role[key]:
-                            self.color_map[key] = QColor(166, 30, 5)
-                        else:
-                            self.color_map[key] = QColor(255, 39, 0)
+                        self.color_map[key] = QColor(255, 39, 0)
                     elif 'Blue' in self.id_to_role[key]:
-                        if 'keeper' in self.id_to_role[key]:
-                            self.color_map[key] = QColor(6, 30, 139)
-                        else:
-                            self.color_map[key] = QColor(5, 50, 255)
+                        self.color_map[key] = QColor(5, 50, 255)
                     else:
                         self.color_map[key] = QColor(255, 147, 0)
 
@@ -452,6 +452,8 @@ class process_video_tools():
         result = []
         frame = []
         i = 1
+        if not self.keyframes and self.points:
+            self.keyframes = [{"frame": 0, "points": list(self.points)}]
         with open(file_path, 'r', encoding='utf-8') as file:
             with open(f'{self.data_storage_path}/wrapped_points.txt', 'w', encoding='utf-8') as file_txt:
                 for line in file:
@@ -470,7 +472,11 @@ class process_video_tools():
                     k = 0.30
                     y = k * y1 + (1 - k) * y2
                     original_point = np.array([x, y, 1.0])
-                    changed_point = self.wrapMatrix.dot(original_point)
+                    frame_id = int(float(split_line[0]))
+                    wrap_matrix = get_matrix(
+                        self.keyframes, frame_id, self.video_width, self.video_height
+                    )
+                    changed_point = wrap_matrix.dot(original_point)
                     changed_point_x = changed_point[0] / changed_point[2]
                     changed_point_y = changed_point[1] / changed_point[2] - 450
 
@@ -559,7 +565,7 @@ class process_video_tools():
 
     def generate_report(self):
         video_name = self.task_id
-        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(40, 20), _video_path='')
+        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(28, 15), _video_path='')
         print('-' * 50)
         print('analysis start')
         startTime = time.time()
@@ -585,7 +591,7 @@ class process_video_tools():
 
     def generate_report_db(self):
         video_name = self.task_id
-        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(40, 20), _video_path='')
+        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(28, 15), _video_path='')
         print('------------------------analysis start------------------------')
         # 读取数据库中对应task_id的annotation
         db = SessionLocal()

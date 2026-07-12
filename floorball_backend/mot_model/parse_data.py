@@ -45,7 +45,7 @@ data = None
 field = None
 
 
-def init(video_name_input='DHU黑咖vsFOX_1', field_size=(40, 20), base_dir=None, _video_path=None):
+def init(video_name_input='DHU黑咖vsFOX_1', field_size=(28, 15), base_dir=None, _video_path=None):
     global base_path, video_name, data_path, video_path, field_path, output_dir
     global video_with_border, field_width, field_height, video_info, cropped_video_info
     global x_to_real_scale, y_to_real_scale, data, field
@@ -195,8 +195,8 @@ def analysis_heatmap(data,entity_id):
         # 轨迹点共线或几乎不动时，KDE 协方差矩阵奇异，退化为均值位置
         return float(cov_xy), (round(float(np.mean(x)), 2), round(float(np.mean(y)), 2))
 
-    x_grid = np.linspace(0, 40, 100)
-    y_grid = np.linspace(0, 20, 100)
+    x_grid = np.linspace(0, 28, 100)
+    y_grid = np.linspace(0, 15, 100)
     x_grid, y_grid = np.meshgrid(x_grid, y_grid)
     grid_points = np.vstack([x_grid.ravel(), y_grid.ravel()])
     density = kde(grid_points)
@@ -383,9 +383,13 @@ def calculate_direction_change(data, k=5, threshold=60):
 
 # 速度、加速度随时间变化图
 def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
-    """绘制速度、加速度随时间变化图"""
+    """绘制速度、加速度随时间变化图（使用场地米制坐标 x_real/y_real）"""
     entity_data = data[data['id'] == entity_id]
-    x, y, frames = entity_data['x'], entity_data['y'], entity_data['frame']
+    if 'x_real' in entity_data.columns and 'y_real' in entity_data.columns:
+        x, y = entity_data['x_real'], entity_data['y_real']
+    else:
+        x, y = entity_data['x'], entity_data['y']
+    frames = entity_data['frame']
     x_diff, y_diff = np.diff(x), np.diff(y)
     speed = np.sqrt(x_diff ** 2 + y_diff ** 2) / fps
     acceleration = np.diff(speed) / fps
@@ -425,7 +429,7 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
     return f'{output_dir}/entity_{entity_id}_speed_acceleration.png', round(high_intensity_time, 2), speed, acceleration
 
 
-def draw_team_formation(data, output_dir, team_color, field_img, field_size=(40, 20)):
+def draw_team_formation(data, output_dir, team_color, field_img, field_size=(28, 15)):
     """绘制队伍的阵型图"""
     field_width, field_height = field_size
     # 过滤队伍数据
@@ -524,20 +528,20 @@ def cal_total_distance(data, team_color):
         total_distance += calculate_total_distance(team_data, player_id)
     return total_distance
 
-def process_role_data(data, role, video_info, field_img, output_dir, field_size=(40, 20), task_manager=None, task_id=None):
+def process_role_data(data, role, video_info, field_img, output_dir, field_size=(28, 15), task_manager=None, task_id=None):
     """
     根据角色类型处理数据，并调用相关函数完成分析和可视化。
 
     参数：
     - data: pd.DataFrame, 数据集。
-    - role: str, 角色类型（'Referee', 'player', 'keeper'）。
+    - role: str, 角色类型（'Referee', 'Player', 'Team'）。
     - video_info: dict, 包含视频的基本信息（如 fps, frame_count 等）。
     - field_img: ndarray, 场地图像。
     - output_dir: str, 输出图片保存的目录。
     - field_size: tuple, 场地大小（宽度, 高度）。
     """
     if role not in ['Referee', 'Player', 'Team']:
-        raise ValueError("Invalid role. Please choose from 'Referee', 'player', or 'keeper'.")
+        raise ValueError("Invalid role. Please choose from 'Referee', 'Player', or 'Team'.")
     context = {
         "video_name": video_name,
         "video_path": video_path,
@@ -566,7 +570,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
                 f"team{idx}_original_formation_img": team_original_formation_img,
                 f"team{idx}_formation_stability": round(1-team_formation_stability_ratio,2),
                 f"team{idx}_heatmap_img": team_heatmap_path,
-                f"team{idx}_occupied_area": round(20*40*heatmap_radio),
+                f"team{idx}_occupied_area": round(15*28*heatmap_radio),
                 f"team{idx}_total_distance": team_total_distance,
                 f"team{idx}_avg_speed": round(avg_speed,2),
                 f"team{idx}_formation_change_frequency": round(freq,2)*60,

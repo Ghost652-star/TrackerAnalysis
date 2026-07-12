@@ -341,11 +341,9 @@ class JDE_Detector(Detector):
             dict: 存储 track_id 对应的角色，格式为 {track_id: role}。
         """
         role_dict = {}  # 存储 track_id 对应的角色
-        roles = ["Red Player", "Red Goalkeeper", "Blue Player", "Blue Goalkeeper", "Referee", "Other"]  # 角色类别
+        roles = ["Red Player", "Blue Player", "Referee", "Other"]  # 角色类别（篮球无守门员）
         red_player=3
         blue_player=3
-        Red_Goalkeeper = 1
-        Blue_Goalkeeper = 1
         Referee = 2
 
         # # 创建主窗口
@@ -395,19 +393,13 @@ class JDE_Detector(Detector):
                 role_dict[track_id] = roles[0]
                 red_player-=1
             elif blue_player >0:
-                role_dict[track_id] = roles[2]
+                role_dict[track_id] = roles[1]
                 blue_player-=1
             elif Referee >0:
-                role_dict[track_id] = roles[4]
+                role_dict[track_id] = roles[2]
                 Referee-=1
-            elif Blue_Goalkeeper>0:
-                role_dict[track_id] = roles[3]
-                Blue_Goalkeeper-=1
-            elif Red_Goalkeeper>0:
-                role_dict[track_id] = roles[1]
-                Red_Goalkeeper-=1
             else :
-                role_dict[track_id] = roles[0]
+                role_dict[track_id] = roles[3]
 
 
 
@@ -564,9 +556,12 @@ class JDE_Detector(Detector):
                     x1, y1, w, h = map(int, tlwh)
                     # 查询 `taskId` 对应的原始视频路径
                     task = get_task(self.db, self.task_id)
+                    if not task:
+                        print(f"[WARN] task not found in DB: {self.task_id}, skip annotation crop")
+                        continue
                     # 计算原始视频的帧和target_image
-                    x1 = x1 - task['margin']
-                    y1 = y1 - task['margin']
+                    x1 = x1 - (task.get('margin') or 0)
+                    y1 = y1 - (task.get('margin') or 0)
                     x2, y2 = x1 + w, y1 + h
                     # 检查边界框是否有效
                     w = max(0, w)
