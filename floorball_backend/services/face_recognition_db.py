@@ -1,8 +1,35 @@
+import os
 import cv2
 import torch
 import torchvision.transforms as transforms
 from torchvision import models
 import numpy as np
+from config import settings
+
+
+def _resolve_photo_path(raw_path: str) -> str:
+    """将球员照片路径解析为当前机器上的有效路径。
+
+    数据库中可能存有旧机器的绝对路径（如 D:/lessons/3B/.../playerdatabase/photos/xxx.jpg），
+    本函数提取 playerdatabase/ 后面的部分，拼到当前项目的 BASE_DIR 上。
+    """
+    if not raw_path:
+        return ""
+    # 统一斜杠
+    normalized = raw_path.replace("\\", "/")
+    # 如果路径已经存在，直接用
+    if os.path.isfile(normalized):
+        return normalized
+    # 提取 playerdatabase/ 后面的部分
+    marker = "playerdatabase/"
+    idx = normalized.find(marker)
+    if idx >= 0:
+        relative = normalized[idx:]
+        candidate = os.path.join(settings.BASE_DIR, relative)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
 
 # 检测 GPU 是否可用
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -23,11 +50,10 @@ transform = transforms.Compose([
 
 def extract_features(image_path):
     """ 从图片的中间部分提取 ResNet 特征 """
-    # image_path = image_path.replace("\\", "/")
-    # image = cv2.imread(image_path)
-    # if image is None:
-    #     print(f"无法读取图片: {image_path}")
-    #     return None
+    image_path = _resolve_photo_path(image_path)
+    if not image_path:
+        print(f"[人脸匹配] 照片路径无法解析: {image_path}")
+        return None
     with open(image_path, "rb") as f:
         image_data = np.frombuffer(f.read(), dtype=np.uint8)
     # 使用 OpenCV 解析图片数据
@@ -52,7 +78,7 @@ def match_image(input_image_path, known_image_paths):
     """ 计算输入图片与已知图片的特征相似度（余弦相似度） """
     input_features = extract_features(input_image_path)
     if input_features is None:
-        return None
+        return None, -1.0
 
     best_match = None
     best_score = -1  # 余弦相似度越接近 1 越相似

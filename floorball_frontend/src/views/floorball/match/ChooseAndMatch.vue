@@ -122,13 +122,11 @@
 
   const redTeamOptions = [
     { text: '调整为球员', event: '11' },
-    { text: '调整为守门员', event: '12' },
     { text: '调整为裁判', event: '13' },
   ];
 
   const blueTeamOptions = [
     { text: '调整为球员', event: '21' },
-    { text: '调整为守门员', event: '22' },
     { text: '调整为裁判', event: '23' },
   ];
 
@@ -140,10 +138,8 @@
 
     const roleMap = {
       11: 'Red Player',
-      12: 'Red Goalkeeper',
       13: 'Referee',
       21: 'Blue Player',
-      22: 'Blue Goalkeeper',
       23: 'Referee',
     };
 
