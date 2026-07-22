@@ -155,12 +155,18 @@ def extract_goalkeepers(annotations):
     db = SessionLocal()
     task = get_task(db, task_id)
     coordinates = task['coordinates']
-    coordinates_data = json.loads(coordinates)
-    # 计算coordinates_data四个点的x_max,x_min,y_max,y_min
-    x_max = max(coordinates_data[0]['x'], coordinates_data[1]['x'], coordinates_data[2]['x'], coordinates_data[3]['x'])
-    x_min = min(coordinates_data[0]['x'], coordinates_data[1]['x'], coordinates_data[2]['x'], coordinates_data[3]['x'])
-    y_max = max(coordinates_data[0]['y'], coordinates_data[1]['y'], coordinates_data[2]['y'], coordinates_data[3]['y'])
-    y_min = min(coordinates_data[0]['y'], coordinates_data[1]['y'], coordinates_data[2]['y'], coordinates_data[3]['y'])
+    data = json.loads(coordinates)
+    # 兼容 keyframes 嵌套格式
+    if isinstance(data, dict) and 'keyframes' in data:
+        points = [(p['x'], p['y']) for p in data['keyframes'][0]['points']]
+    else:
+        points = [(p['x'], p['y']) for p in data]
+    x_coords = [p[0] for p in points]
+    y_coords = [p[1] for p in points]
+    x_max = max(x_coords)
+    x_min = min(x_coords)
+    y_max = max(y_coords)
+    y_min = min(y_coords)
 
     ignore_roles = []
     for annotation in annotations:
