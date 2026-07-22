@@ -52,7 +52,12 @@ def extract_center_dominant_colors(image_path, n_colors=5):
     :param n_colors: 提取的主要颜色数量（默认5个）
     :return: 主要颜色的RGB值（列表）
     """
-    image = cv2.imread(image_path)
+    try:
+        data = np.fromfile(image_path, dtype=np.uint8)
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except Exception:
+        print(f"Warning: Unable to read image {image_path}. Skipping.")
+        return None
     if image is None:
         print(f"Warning: Unable to read image {image_path}. Skipping.")
         return None
@@ -121,8 +126,15 @@ def cluster_players(players, n_clusters=3, n_colors=5):
 
     features = np.array(features)  # 转换为 NumPy 数组
 
+    if len(valid_players) < 2:
+        for p in valid_players:
+            p.cluster = 0
+        return valid_players
+
+    actual_clusters = min(n_clusters, len(valid_players))
+
     # 使用 K-Means 聚类
-    kmeans = KMeans(n_clusters=n_clusters, random_state=42)
+    kmeans = KMeans(n_clusters=actual_clusters, random_state=42)
     clusters = kmeans.fit_predict(features)
 
     # 将聚类结果分配给球员
@@ -219,9 +231,16 @@ def assign_roles(players, goalkeepers):
 
     # 找到数量最少的聚类（Referee）
     referee_cluster = min(cluster_counts, key=cluster_counts.get)
-    # 剩下的两类一类为红队球员，一类为蓝队球员
-    redplayer_cluster = [cluster for cluster in cluster_counts if cluster != referee_cluster][0]
-    blueplayer_cluster = [cluster for cluster in cluster_counts if cluster != referee_cluster][1]
+    remaining = [c for c in cluster_counts if c != referee_cluster]
+    if len(remaining) >= 2:
+        redplayer_cluster = remaining[0]
+        blueplayer_cluster = remaining[1]
+    elif len(remaining) == 1:
+        redplayer_cluster = remaining[0]
+        blueplayer_cluster = remaining[0]
+    else:
+        redplayer_cluster = referee_cluster
+        blueplayer_cluster = referee_cluster
 
     # 标记角色
     for player in players:

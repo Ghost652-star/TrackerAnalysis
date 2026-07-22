@@ -16,6 +16,12 @@ export default defineApplicationConfig({
     },
     server: {
       proxy: {
+        '/basic-api': {
+          target: 'http://127.0.0.1:8001',
+          changeOrigin: true,
+          ws: true,
+          rewrite: (path) => path.replace(/^\/basic-api/, ''),
+        },
         '/api': {
           target: 'http://127.0.0.1:8001',
           changeOrigin: true,

@@ -49,14 +49,16 @@
     <div v-if="fileListRef && fileListRef.length > 0">
       <FrameSelector
         :thumbUrl="fileListRef[0]['thumbUrl']"
+        :videoUrl="videoObjectUrl"
         @update:border-width="handleUpdateBorderWidth"
         @update:points="handleUpdatePoints"
+        @update:calibration="handleUpdateCalibration"
       />
     </div>
   </BasicModal>
 </template>
 <script lang="ts" setup>
-  import { ref, toRefs, unref, computed, PropType } from 'vue';
+  import { ref, toRefs, unref, computed, PropType, onBeforeUnmount } from 'vue';
   import { Upload, Alert } from 'ant-design-vue';
   import { BasicModal, useModalInner } from '@/components/Modal';
   // hooks
@@ -78,12 +80,25 @@
   import FrameSelector from '@/components/frameselector/FrameSelector.vue';
 
   const borderWidth = ref(0);
-  const coordinates = ref([
+  const coordinates = ref<any>([
     { x: 20, y: 20 },
     { x: 80, y: 20 },
     { x: 80, y: 80 },
     { x: 20, y: 80 },
   ]);
+  const calibration = ref<{ keyframes: any[] }>({ keyframes: [] });
+  const videoObjectUrl = ref('');
+
+  function revokeVideoUrl() {
+    if (videoObjectUrl.value) {
+      URL.revokeObjectURL(videoObjectUrl.value);
+      videoObjectUrl.value = '';
+    }
+  }
+
+  onBeforeUnmount(() => {
+    revokeVideoUrl();
+  });
   const props = defineProps({
     ...basicProps,
     previewFileList: {
@@ -148,6 +163,13 @@
     coordinates.value = val;
   }
 
+  function handleUpdateCalibration(val: { keyframes: any[] }) {
+    calibration.value = val || { keyframes: [] };
+    if (val?.keyframes?.length) {
+      coordinates.value = val;
+    }
+  }
+
   // 上传前校验
   function beforeUpload(file: File) {
     const { size, name } = file;
@@ -179,6 +201,9 @@
         ];
       });
     } else if (checkVideoType(file)) {
+      revokeVideoUrl();
+      videoObjectUrl.value = URL.createObjectURL(file);
+      calibration.value = { keyframes: [] };
       getVideoThumbnail(file).then(({ result: thumbUrl }) => {
         fileListRef.value = [
           ...unref(fileListRef),
@@ -206,11 +231,15 @@
 
   async function uploadApiByItem(item: FileItem) {
     try {
+      if (!calibration.value.keyframes?.length) {
+        createMessage.warning('请先在时间轴上保存至少 1 个关键帧（拖动四角后点「保存当前关键帧」）');
+        return { success: false, error: new Error('no keyframes') };
+      }
       item.status = UploadResultStatus.UPLOADING;
       const formData = new FormData();
       formData.append('video', item.file);
-      formData.append('coordinates', JSON.stringify(coordinates.value));
-      formData.append('margin', Math.round(borderWidth.value)); // 添加边框宽度
+      formData.append('coordinates', JSON.stringify(calibration.value));
+      formData.append('margin', String(Math.round(borderWidth.value)));
       const ret = await fetch('/api/upload', {
         method: 'POST',
         body: formData,

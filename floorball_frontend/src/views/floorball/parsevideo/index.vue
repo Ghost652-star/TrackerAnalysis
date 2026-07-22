@@ -1,16 +1,37 @@
 <template>
-  <PageWrapper
-    title="球场智瞳"
-    contentBackground
-    content="基于AI的软式曲棍球智能分析系统"
-    contentClass="p-4"
-  >
+  <PageWrapper contentBackground contentClass="p-0">
+    <!-- 简洁标题 -->
+    <div class="page-header">
+      <Icon icon="mdi:basketball" :size="28" class="header-icon" />
+      <div>
+        <h2 class="header-title">球场智瞳</h2>
+        <p class="header-subtitle">基于 AI 的篮球智能分析系统</p>
+      </div>
+    </div>
+
+    <!-- 步骤条 -->
     <div class="step-form-form">
       <Steps :current="currentStep">
-        <Steps.Step title="上传视频" />
-        <Steps.Step title="分析视频" />
-        <Steps.Step title="人工校正（可选）" />
-        <Steps.Step title="下载报告" />
+        <Steps.Step title="上传视频">
+          <template #icon>
+            <Icon icon="mdi:upload" :size="18" />
+          </template>
+        </Steps.Step>
+        <Steps.Step title="分析视频">
+          <template #icon>
+            <Icon icon="mdi:chart-line" :size="18" />
+          </template>
+        </Steps.Step>
+        <Steps.Step title="人工校正（可选）">
+          <template #icon>
+            <Icon icon="mdi:pencil-edit-outline" :size="18" />
+          </template>
+        </Steps.Step>
+        <Steps.Step title="下载报告">
+          <template #icon>
+            <Icon icon="mdi:file-download-outline" :size="18" />
+          </template>
+        </Steps.Step>
       </Steps>
     </div>
 
@@ -59,6 +80,7 @@
   import Step4 from './Step4.vue';
   import { PageWrapper } from '@/components/Page';
   import { Steps } from 'ant-design-vue';
+  import Icon from '@/components/Icon/Icon.vue';
 
   defineOptions({ name: 'FormStepPage' });
 
@@ -215,13 +237,41 @@
 </script>
 
 <style lang="less" scoped>
+  .page-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 20px 24px;
+    margin-bottom: 8px;
+  }
+
+  .header-icon {
+    color: #ee6c4d;
+    flex-shrink: 0;
+  }
+
+  .header-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: @text-color-base;
+  }
+
+  .header-subtitle {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: @text-color-secondary;
+  }
+
   .step-form-form {
     width: 750px;
     margin: 0 auto;
+    padding: 8px 0;
   }
 
   .step-content {
     padding: 24px;
     background-color: @component-background;
+    border-radius: 8px;
   }
 </style>

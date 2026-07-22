@@ -390,10 +390,8 @@
     // 事件与新的 role 对应关系
     const roleMap = {
       '11': { role: 'Red Player', group: 'Red Team' },
-      '12': { role: 'Red GoalKeeper', group: 'Red Team' },
       '13': { role: 'Referee', group: 'Referee' },
       '21': { role: 'Blue Player', group: 'Blue Team' },
-      '22': { role: 'Blue GoalKeeper', group: 'Blue Team' },
       '23': { role: 'Referee', group: 'Referee' },
       ignore: { role: 'Ignore', group: 'Ignore' },
     };
