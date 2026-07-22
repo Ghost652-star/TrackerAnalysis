@@ -190,8 +190,12 @@ class process_video_tools():
         if coordinates != '':
             data = json.loads(coordinates)
 
-            # 提取坐标并保存到列表中
-            self.points = [(point["x"], point["y"]) for point in data]
+            # 提取坐标并保存到列表中（兼容 keyframes 嵌套格式）
+            if isinstance(data, dict) and 'keyframes' in data:
+                kf = data['keyframes'][0]
+                self.points = [(p['x'], p['y']) for p in kf['points']]
+            else:
+                self.points = [(point["x"], point["y"]) for point in data]
 
             # 打印结果
             print("解析后的坐标列表：", self.points)
