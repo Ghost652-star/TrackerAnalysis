@@ -129,27 +129,33 @@
     console.log('step:', step.value);
     console.log('choosedTeam:', choosedTeam.value);
     if (step.value === 1) {
-      await updateIgnore();
-      start();
-      fetch(`/api/task/${props.taskId}/complete_annotation`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
+      try {
+        await updateIgnore();
+        start();
+        await fetch(`/api/task/${props.taskId}/complete_annotation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
 
-      const formData = new FormData();
-      formData.append('target_team', choosedTeam.value);
-      const response = await fetch(`/api/task/${props.taskId}/need_association_database`, {
-        method: 'POST', // 改为 POST 以支持 FormData
-        body: formData,
-      });
-      const data = await response.json();
-      console.log('Match Data: ', data);
-      transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
-        data.unassigned_roles,
-      );
-      showPlayerTable.value = true;
-      showRect.value = true;
-      loadingRef.value = false;
+        const formData = new FormData();
+        formData.append('target_team', choosedTeam.value);
+        const response = await fetch(`/api/task/${props.taskId}/need_association_database`, {
+          method: 'POST',
+          body: formData,
+        });
+        const data = await response.json();
+        console.log('Match Data: ', data);
+        transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
+          data.unassigned_roles,
+        );
+        showPlayerTable.value = true;
+        showRect.value = true;
+        loadingRef.value = false;
+      } catch (e) {
+        console.error('completeRole failed:', e);
+        createMessage.error('提交失败，请重试');
+        loadingRef.value = false;
+      }
     } else if (step.value === 2) {
       complete();
     }
@@ -236,18 +242,13 @@
 
   async function updateIgnore() {
     console.log('updateIgnore', transformedNeedAnnotationData.value);
-    // 遍历transformedNeedAnnotationData.value，找到name为Ignore的group, 并将其中的rectangles，使用updateAnnotation，为里面的每一个rect发送ingore请求
     const ignoreGroup = transformedNeedAnnotationData.value.find(
       (group) => group.name === 'Ignore',
     );
     if (!ignoreGroup) return;
-    console.log('ignoreGroup:', ignoreGroup);
-    ignoreGroup.rectangles.forEach((rect) => {
-      setTimeout(() => {
-        console.log('sleep 1s', rect);
-      }, 500);
-      updateAnnotation(rect.annoKey, 'ignore', -1, '');
-    });
+    for (const rect of ignoreGroup.rectangles) {
+      await updateAnnotation(rect.annoKey, 'ignore', -1, '');
+    }
   }
 
   // 完成校正（包括anno和asso），进行下一步

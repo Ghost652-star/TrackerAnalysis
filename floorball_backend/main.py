@@ -343,8 +343,9 @@ async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
     标注完成后，处理 cropped_anno.txt 并生成 cleaned 和 filled 文件。
     """
     try:
-        cropped_anno_cleaned_file = process_annotations(task_id)
-        clean_filter_fill_save(cropped_anno_cleaned_file)
+        import asyncio
+        cropped_anno_cleaned_file = await asyncio.to_thread(process_annotations, task_id)
+        await asyncio.to_thread(clean_filter_fill_save, cropped_anno_cleaned_file)
         # 生成视频
         video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
         background_tasks.add_task(generate_annotated_video, task_id, video_path)

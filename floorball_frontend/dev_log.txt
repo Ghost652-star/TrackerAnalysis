@@ -1,0 +1,15 @@
+
+> vben-admin@2.11.5 dev E:\Administrator\Desktop\课程\社会实践\flbprj\floorball_frontend
+> pnpm vite
+
+
+  [32m[1mVITE[22m v5.4.21[39m  [2mready in [0m[1m18169[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.5.151:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.253.1:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.242.1:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://172.19.16.1:[1m5173[22m/[39m
+  ➜  Vue DevTools: Open http://localhost:5173/__devtools__/ as a separate window
+  ➜  Vue DevTools: Press Alt(⌥)+Shift(⇧)+D in App to toggle the Vue DevTools
+ ELIFECYCLE  Command failed with exit code 3221225786.
