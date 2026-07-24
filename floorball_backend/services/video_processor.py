@@ -17,8 +17,8 @@ from models.base import SessionLocal
 
 
 
-#这个就是处理视频的函数
 def process_video(task_id, video_path, coordinates, margin):
+    """视频处理主流程（按顺序执行）：添加边框 → 透视变换 → 裁剪 → FairMOT 模型推理"""
     try:
         video_process_tools = process_video_tools(task_id, video_path, coordinates, margin)
         video_process_tools.add_border_to_video()
@@ -53,6 +53,7 @@ def generate_report(task_id):
     video_process_tools.generate_report()
 
 def generate_report_db(task_id):
+    """从数据库读取标注角色，重新生成分析报告（区别于 generate_report 使用 KMeans 预测的角色）"""
     try:
         video_process_tools = process_video_tools(task_id, '', '', 0)
         video_process_tools.generate_report_db()
@@ -177,8 +178,16 @@ import time
 
 
 class process_video_tools():
+    """视频处理管线工具类，封装完整的视频→分析报告流水线。
+
+    处理流程：
+    1. add_border_to_video — 在原始视频四周添加绿色边框（标注场地边界外扩区域）
+    2. process_video — 根据用户标注的四个角点生成透视变换矩阵（倾斜画面→俯视图）
+    3. crop_polygon — 按照多边形区域裁剪视频，只保留场地内部
+    4. tracing_model — 调用 FairMOT 多目标跟踪模型，生成轨迹数据
+    5. generate_report / generate_report_db — 生成结构化分析报告
+    """
     def __init__(self, task_id, video_path, coordinates, margin):
-        # 将字符串解析为 Python 对象（列表）
         self.pixmap = None
         self.place_frame = []
         self.count = 0
@@ -229,7 +238,6 @@ class process_video_tools():
         self.test_length = 200
 
     '''
-    ###
     截取原视频，逐帧添加边框后保存为新的视频
     '''
 
@@ -273,8 +281,7 @@ class process_video_tools():
         print('扩展后视频尺寸:', self.video_width, self.video_height)
 
     '''
-    ###
-    裁剪视频
+    裁剪视频：使用多边形 mask 只保留场地内部区域，外部填充灰色背景
     '''
 
     def crop_polygon(self):
@@ -337,8 +344,7 @@ class process_video_tools():
         # self.clear()
 
     '''
-    ###
-    生成透视变换矩阵
+    根据用户选取的四个角点生成透视变换矩阵，将倾斜视角映射为标准俯视图
     '''
 
     def process_video(self):
@@ -353,8 +359,7 @@ class process_video_tools():
         self.points[2], self.points[3] = self.points[3], self.points[2]
 
     '''
-    ###
-    打开视频文件并获取视频的帧率和长度宽度
+    打开视频文件并获取帧率、宽度、高度
     '''
 
     def open_video_file(self):
@@ -370,7 +375,7 @@ class process_video_tools():
         return True
 
     '''
-    label上的坐标放缩到视频上的坐标
+    label上的坐标放缩到视频上的坐标（当前实现为 1:1 映射，保留扩展接口）
     '''
 
     def get_scaled_polygon(self):
@@ -452,6 +457,7 @@ class process_video_tools():
             self.count += 1
 
     def read_txt_by_line(self, file_path):
+        """读取模型输出的轨迹文件，将检测框中心点经透视变换映射到俯视图坐标，并按帧分组"""
         # 按行读取文件并按逗号分隔存储到列表
         result = []
         frame = []
@@ -478,10 +484,9 @@ class process_video_tools():
                     changed_point_x = changed_point[0] / changed_point[2]
                     changed_point_y = changed_point[1] / changed_point[2] - 450
 
-                    # 计算缩放比例
+                    # 当前为 1:1 映射，保留缩放接口便于后续适配不同分辨率的视频输出
                     scale_x = self.video_width / self.video_width
                     scale_y = self.video_height / self.video_height
-                    # 缩放原始坐标到目标图像尺寸
                     scaled_x = int(changed_point_x * scale_x)
                     scaled_y = int(changed_point_y * scale_y)
                     line = f'{split_line[0]},{split_line[1]},{changed_point_x},{changed_point_y},{split_line[10]}'
@@ -540,7 +545,7 @@ class process_video_tools():
 
     def tracing_model(self):
         """
-        选择图片并绘制点，点的数据按照指定格式传入。
+        调用 FairMOT 多目标跟踪模型进行推理，并读取结果文件。
         """
 
         print('starting inference...')

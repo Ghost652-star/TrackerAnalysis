@@ -13,6 +13,7 @@ def create_player_result(db: Session, player_id: int, task_id: str, track_path: 
                          total_movement: float, change_direction_times: int, speed_list: str,
                          acceleration_list: str, high_intensity_running_time: float,
                          heat_map_path: str, turn_time: float = 0.0):
+    """创建单场比赛的球员分析结果记录"""
     new_result = player_results(
         playerId=player_id,
         taskId=task_id,

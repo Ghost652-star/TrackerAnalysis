@@ -23,6 +23,10 @@
 </template>
 
 <script lang="ts" setup>
+  /**
+   * Step4：报告下载步骤
+   * 轮询报告生成状态 → 生成完成后提供 ZIP 下载
+   */
   import { ref, onMounted, onUnmounted } from 'vue';
   import { Progress, Alert } from 'ant-design-vue';
   import { useMessage } from '@/hooks/web/useMessage';
@@ -32,10 +36,11 @@
   }>();
 
   const { createMessage } = useMessage();
-  const percent = ref(0);
-  const reportFailed = ref(false);
+  const percent = ref(0);          // 报告生成进度（0-100）
+  const reportFailed = ref(false);  // 报告生成是否失败
   let intervalId: ReturnType<typeof setInterval> | null = null;
 
+  // 下载分析报告 ZIP（包含 Referee.md / Player.md / Team.md + 热力图等图片）
   async function handleDownload() {
     try {
       const response = await fetch(`/api/download/pdf/${props.taskId}`);

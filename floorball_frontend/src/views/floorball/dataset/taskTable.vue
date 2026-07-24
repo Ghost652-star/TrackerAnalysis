@@ -14,6 +14,10 @@
 </template>
 
 <script lang="ts" setup>
+  /**
+   * taskTable：视频分析任务管理表格
+   * 展示所有历史任务的状态、进度和时间，支持删除
+   */
   import { ref, computed, onMounted, defineProps, h } from 'vue';
   import { cloneDeep } from 'lodash-es';
   import {

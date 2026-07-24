@@ -1,4 +1,4 @@
-import torch  # 必须在 paddle 之前导入，否则 shm.dll 加载失败
+import torch  # 必须在 paddle 之前导入，否则 shm.dll 加载失败（PyTorch 优先加载以规避 PaddlePaddle 的共享内存冲突）
 import math
 import time
 from typing import Optional
@@ -42,6 +42,7 @@ from services.face_recognition_db import  match_image
 from crud.task_crud import  delete_task, update_task, get_task, get_all_tasks
 from models.annotation import Annotation
 
+# 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
 app = FastAPI()
 app.add_middleware(
@@ -69,9 +70,8 @@ def get_db():
 async def upload_video(
         background_tasks: BackgroundTasks,
         video: UploadFile = File(...),
-        margin: int = Form(...),
-        coordinates: str = Form(...)
-
+        margin: int = Form(...),         # 场地外扩边框宽度（像素）
+        coordinates: str = Form(...)     # 场地四个角点的 JSON 坐标 [{x,y}, ...]
 ):
 
     # 生成唯一任务ID
@@ -339,6 +339,7 @@ def upload_annotation(
 
 @app.post("/api/task/{task_id}/complete_annotation")
 async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
+    """标注完成后的后处理管线：清理轨迹 → 填充数据 → 生成标注视频 → 异步生成分析报告"""
     """
     标注完成后，处理 cropped_anno.txt 并生成 cleaned 和 filled 文件。
     """
@@ -380,7 +381,7 @@ async def get_need_association_database(task_id: str,target_team: Optional[str] 
     # 读取数据库 player 数据
     player_data = player_data_manager.get_all_players()
     # 生成图像路径 -> playerId 映射
-    known_image_map = {player["playerPhoto"]: player["playerId"] for player in player_data}
+    known_image_map = {player["playerPhoto"]: player["playerId"] for player in player_data if player["playerPhoto"]}
 
     # 按照role["role"]划分为两个列表，分别是Red Player和Blue Player
     red_player_list = []

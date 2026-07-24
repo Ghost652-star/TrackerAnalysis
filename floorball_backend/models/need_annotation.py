@@ -3,6 +3,7 @@ from sqlalchemy.dialects.mysql import JSON
 from .base import Base
 
 class NeedAnnotation(Base):
+    """待标注项表 — 存放需要人工校正的目标（由 KMeans 聚类后自动生成）"""
     __tablename__ = "need_annotations"
 
     annotationId = Column(Integer, primary_key=True, autoincrement=True)

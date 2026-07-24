@@ -17,6 +17,10 @@
 </template>
 
 <script lang="ts" setup>
+  /**
+   * playerTable：球员数据管理表格
+   * 支持 CRUD 操作、编辑、选择匹配，是 Step3 中球员关联的关键组件
+   */
   import { ref, computed, onMounted, defineProps, h } from 'vue';
   import { cloneDeep } from 'lodash-es';
   import {

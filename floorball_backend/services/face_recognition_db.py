@@ -1,17 +1,16 @@
+import os
 import cv2
 import torch
 import torchvision.transforms as transforms
 from torchvision import models
 import numpy as np
 
-# 检测 GPU 是否可用
+# 使用 ResNet50 预训练模型提取人脸特征（去掉最后的全连接层，输出 2048 维特征向量）
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-# 加载 ResNet 预训练模型（去掉最后的全连接层）
 model = models.resnet50(pretrained=True)
-model = torch.nn.Sequential(*list(model.children())[:-1])  # 去掉分类层
-model = model.to(device)  # 将模型移动到 GPU 或 CPU
-model.eval()  # 设为评估模式
+model = torch.nn.Sequential(*list(model.children())[:-1])  # 移除分类层，保留特征提取器
+model = model.to(device)
+model.eval()
 
 # 2. 图像预处理（与 ResNet 训练时的预处理方式一致）
 transform = transforms.Compose([
@@ -22,21 +21,21 @@ transform = transforms.Compose([
 ])
 
 def extract_features(image_path):
-    """ 从图片的中间部分提取 ResNet 特征 """
-    # image_path = image_path.replace("\\", "/")
-    # image = cv2.imread(image_path)
-    # if image is None:
-    #     print(f"无法读取图片: {image_path}")
-    #     return None
+    """从图片的中间 50% 宽度区域提取 ResNet 特征（人脸通常位于画面中央）"""
+    if not image_path or not os.path.exists(image_path):
+        print(f"[WARN] Image path is empty or does not exist: {image_path}")
+        return None
     with open(image_path, "rb") as f:
         image_data = np.frombuffer(f.read(), dtype=np.uint8)
-    # 使用 OpenCV 解析图片数据
     image = cv2.imdecode(image_data, cv2.IMREAD_COLOR)
+    if image is None:
+        print(f"[WARN] Failed to decode image: {image_path}")
+        return None
 
-    # 计算中间区域（原始图片宽度的一半）
+    # 裁剪中间 50% 宽度区域（人脸通常位于画面中央）
     h, w, _ = image.shape
-    x1, x2 = w // 4, 3 * w // 4  # 中间部分
-    image = image[:, x1:x2]  # 裁剪
+    x1, x2 = w // 4, 3 * w // 4
+    image = image[:, x1:x2]
 
     # 预处理
     image = transform(image)
@@ -49,10 +48,10 @@ def extract_features(image_path):
     return features
 
 def match_image(input_image_path, known_image_paths):
-    """ 计算输入图片与已知图片的特征相似度（余弦相似度） """
+    """通过余弦相似度匹配输入图片与球员数据库中最相似的人脸，返回最佳匹配路径和相似度分数（阈值 0.5）"""
     input_features = extract_features(input_image_path)
     if input_features is None:
-        return None
+        return None, -1
 
     best_match = None
     best_score = -1  # 余弦相似度越接近 1 越相似

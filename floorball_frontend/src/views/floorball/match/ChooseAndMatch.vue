@@ -84,6 +84,11 @@
 </template>
 
 <script setup>
+  /**
+   * ChooseAndMatch：角色校正与球员匹配组件
+   * Step 1 — 展示 KMeans 聚类后的角色分组，支持手动调整（红队/蓝队/裁判/忽略）
+   * Step 2 — 展示待关联球员缩略图，支持与球员数据库中的 player_id 匹配
+   */
   import { ref, computed, defineProps, defineEmits, watch } from 'vue';
   import { Dropdown } from '@/components/Dropdown';
   import { useMessage } from '@/hooks/web/useMessage';
@@ -109,6 +114,7 @@
     () => props.data.find((t) => t.name === selectedTeam.value)?.name || '选择队伍',
   );
 
+  // 当数据加载完成后默认选中第一组
   watch(
     () => props.data,
     (newData) => {
@@ -120,6 +126,7 @@
     { immediate: true },
   );
 
+  // 事件编码：'11'=红队球员, '13'=裁判, '21'=蓝队球员, '23'=裁判
   const redTeamOptions = [
     { text: '调整为球员', event: '11' },
     { text: '调整为裁判', event: '13' },
@@ -130,6 +137,7 @@
     { text: '调整为裁判', event: '23' },
   ];
 
+  // 角色调整事件处理：将选中的目标调整为红队球员、蓝队球员或裁判
   const handleMenuEvent = (event) => {
     if (!selectedRects.value.length) {
       createMessage.error('请先选择一个角色');
@@ -154,10 +162,12 @@
     selectedRects.value = [];
   };
 
+  // 切换当前查看的队伍分组
   const selectTeam = (event) => {
     selectedTeam.value = event.event;
   };
 
+  // 当前选中队伍的矩形列表（按 track_id 排序）
   const selectedRectangles = computed(() => {
     return (
       props.data
@@ -167,6 +177,7 @@
     );
   });
 
+  // 选中/取消选中矩形（最多同时选中两个，用于 assign 操作）
   const selectImage = (rectangle) => {
     const index = selectedRects.value.findIndex((item) => item.annoKey === rectangle.annoKey);
     if (index !== -1) {
@@ -178,6 +189,7 @@
     emit('imageSelected', selectedRects.value);
   };
 
+  // 忽略选中的目标（从轨迹中删除）
   const handleIgnore = () => {
     if (selectedRects.value.length) {
       updateAnnotation(selectedRects.value[0].annoKey, 'ignore', -1, '');
@@ -187,6 +199,7 @@
     }
   };
 
+  // 将选中的 track_id 合并（用于修复 ID 切换导致的断裂轨迹）
   const handleAssign = () => {
     if (selectedRects.value.length < 2) {
       createMessage.error('请选择匹配对象');

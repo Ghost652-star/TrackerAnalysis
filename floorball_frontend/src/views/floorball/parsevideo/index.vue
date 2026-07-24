@@ -87,7 +87,7 @@
   const route = useRoute();
   const router = useRouter();
 
-  // Current step index
+  // 当前步骤索引（从 0 开始）
   const currentStep = ref(0);
 
   // Task and team data
@@ -165,6 +165,7 @@
     return 1;
   }
 
+  // 从 URL 参数恢复会话（taskId + 步骤），用于刷新后回到之前的进度
   async function restoreSession() {
     const queryTaskId = typeof route.query.taskId === 'string' ? route.query.taskId : '';
     const queryStep =

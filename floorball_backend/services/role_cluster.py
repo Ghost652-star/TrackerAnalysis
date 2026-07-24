@@ -146,9 +146,10 @@ def cluster_players(players, n_clusters=3, n_colors=5):
 # 3. 提取守门员
 def extract_goalkeepers(annotations):
     """
-    提取守门员
-    :param annotations: 所有标注数据
-    :return: 守门员列表和球员列表
+    通过位置分析提取守门员：
+    - 移除场地范围外的角色（ignore）
+    - 计算所有角色两两之间的 x 距离，选择 x 间距最大且 y 间距最小的一对作为守门员
+    （守门员通常站位靠近球门，水平距离最大、垂直差距最小）
     """
     task_id = annotations[0].taskId
     # 连接数据库
@@ -223,9 +224,10 @@ def extract_goalkeepers(annotations):
 # 4. 标记角色
 def assign_roles(players, goalkeepers):
     """
-    标记角色
-    :param players: 球员列表
-    :param goalkeepers: 守门员列表
+    根据 KMeans 聚类结果分配角色名称：
+    - 样本数最少的簇 → Referee（裁判人数通常最少）
+    - 剩余两簇 → Red Player / Blue Player
+    - 守门员根据其 x 坐标位置归属红/蓝方（基于场地左/右半区判断）
     """
     # 统计每个聚类的数量
     cluster_counts = {}
@@ -269,10 +271,10 @@ def assign_roles(players, goalkeepers):
 # 5. 主函数
 def cluster_role_from_db(db: Session, task_id: str):
     """
-    从数据库中读取任务数据，聚类并标记角色
-    :param db: 数据库会话
-    :param task_id: 任务ID
-    :param image_dir: 图像文件夹路径
+    主流程：从数据库读取标注 → 提取守门员 → KMeans 球衣颜色聚类 → 分配角色 → 回写数据库
+
+    聚类策略：基于目标图像中心区域的 HSV 主色进行 KMeans 聚类（n=3），
+    分别对应 Red Player / Blue Player / Referee 三种角色。
     """
     # 获取所有任务
     annotations = get_annotations(db, task_id)

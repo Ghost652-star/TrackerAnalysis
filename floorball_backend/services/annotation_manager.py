@@ -9,6 +9,11 @@ from crud.annotation_crud import create_annotation, get_annotation_from_key, upd
 from crud.need_annotation_crud import get_need_annotation,complete_annotation
 
 class AnnotationManager:
+    """管理人工标注流程：
+    - 提供需要标注的项（need_annotation）
+    - 接收标注结果（upload_annotation），支持 keep_new / assign / ignore 三种操作
+    - 将标注结果持久化到 MySQL annotations 表
+    """
     def __init__(self, task_id: str):
         self.task_id = task_id
         self.data_dir = settings.result_path("data", self.task_id)
@@ -66,8 +71,10 @@ class AnnotationManager:
     #     self._save_data(data, self.need_annotation_file)
 
     def upload_annotation(self, key , result):
-        """
-        上传标注结果
+        """上传标注结果到数据库：
+        - keep_new：保留该目标为新角色（后续需要关联球员数据库）
+        - assign：将当前 track_id 与已有的 track_id 合并
+        - ignore：忽略该目标（从轨迹中删除）
         """
         # 查找need_annotation表中的annotationId
         need_annotation = get_need_annotation(self.db, key)
@@ -90,14 +97,7 @@ class AnnotationManager:
             return False
 
     def add_annotation(self, task_id: str, key: str, action: str, assigned_track_id: int, role: str):
-        """
-        添加新的标注任务到数据库
-        :param task_id: 任务 ID
-        :param key: 标注的唯一标识符annotationId
-        :param action: 标注类型（如 "assign", "keep_new", "ignore"）
-        :param assigned_track_id: 关联的 track ID
-        :return: 新标注任务 ID
-        """
+        """向数据库添加标注记录（非 keep_new 场景，直接使用已有角色）"""
         new_annotation = create_annotation(self.db, task_id, key, action, assigned_track_id, role)
         return new_annotation.annotationId
 

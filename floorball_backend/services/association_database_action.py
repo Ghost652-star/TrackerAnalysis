@@ -9,6 +9,7 @@ from models.base import SessionLocal
 def generate_need_association_database(task_id: str):
     """
     读取标注数据，提取 `action == "keep_new"` 的角色，存入 `need_association_database.json`。
+    这些角色是新增的有效目标，后续需要与球员数据库中的 ID 关联。
     """
     data_storage_path = settings.result_path("data", task_id)
     after_annotation_file = os.path.join(data_storage_path, "after_annotation.json")

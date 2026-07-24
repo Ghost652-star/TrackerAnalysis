@@ -186,7 +186,14 @@
             "playerPhoto": "D:/university/2024AIPracticeHomework/floorball_backend/playerdatabase/photos\\7e2b54332a3b41849b12cabad5318bde\u738b\u7476.jpg",
             "playerRole": "Red Player",
             "videoUuids": []
+        },
+        {
+            "playerId": 1,
+            "playerName": "1",
+            "playerPhoto": "",
+            "playerRole": "Player",
+            "videoUuids": []
         }
     ],
-    "next_player_id": 205
+    "next_player_id": 206
 }
