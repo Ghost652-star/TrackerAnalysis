@@ -70,19 +70,3 @@ def match_image(input_image_path, known_image_paths):
 
     return best_match, best_score
 
-# if __name__ == "__main__":
-#     # 示例用法
-#     known_image_paths = [
-#         "D:/university/2024AIPracticeHomework/floorball_backend/results/imgs/people/frame_1_track_1.jpg",
-#         "D:/university/2024AIPracticeHomework/floorball_backend/results/imgs/people/frame_1_track_2.jpg",
-#         "D:/university/2024AIPracticeHomework/floorball_backend/results/imgs/people/frame_1_track_3.jpg",
-#         "D:/university/2024AIPracticeHomework/floorball_backend/results/imgs/people/frame_1_track_5.jpg",
-#     ]
-#
-#     input_image_path = "D:/university/2024AIPracticeHomework/floorball_backend/results/imgs/people/frame_1_track_3.jpg"
-#
-#     match, score = match_image(input_image_path, known_image_paths)
-#     if match:
-#         print(f"匹配到: {match} (相似度: {score:.2f})")
-#     else:
-#         print("未找到匹配的人物")

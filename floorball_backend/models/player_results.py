@@ -4,7 +4,7 @@ from sqlalchemy.types import Float
 from .base import Base
 
 # 记录单个运动员在单次task中的结果
-class player_results(Base):
+class PlayerResults(Base):
     """运动员单次比赛数据表 — 存储每个球员在某一任务中的跑动距离、速度、热力图等分析结果"""
     __tablename__ = "player_results"
     id = Column(Integer, primary_key=True, autoincrement=True) # results表主键

@@ -99,8 +99,6 @@ class Detector(object):
             output_dir='output',
             threshold=0.5, ):
         self.pred_config = self.set_config(model_dir)
-        # model_dir = os.path.normpath(model_dir)
-        model_dir = os.path.abspath("mot_model/output_inference/fairmot_hrnetv2_w18_dlafpn_30e_576x320")
         self.predictor, self.config = load_predictor(
             model_dir,
             run_mode=run_mode,

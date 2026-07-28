@@ -24,7 +24,7 @@ def get_annotation_from_key(db: Session, key: int):
     return db.query(Annotation).filter(Annotation.key == key).first()
 
 
-def update_annotation(db: Session, annotation_id: int, task_id: int, key: str, action: str, assigned_track_id: int, role: str, frame_id: int, track_id: int, tlwh: dict, frame_path: str, target_image_path: str):
+def update_annotation(db: Session, annotation_id: int, task_id: str, key: str, action: str, assigned_track_id: int, role: str, frame_id: int, track_id: int, tlwh: dict, frame_path: str, target_image_path: str):
     """人工校正后更新标注的 action/role/assigned_track_id"""
     db_annotation = db.query(Annotation).filter(Annotation.annotationId == annotation_id).first()
     if db_annotation:

@@ -1,18 +1,28 @@
-from typing import Set, Dict
+import json
+import os
+import sys
+import time
+import random
+from typing import Dict, Set
 
 import cv2
-import os
-from config import settings
-import uuid
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from PyQt5 import QtCore, QtWidgets
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygon
+from PyQt5.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QSlider, QVBoxLayout
+from tqdm import tqdm
 
+from config import settings
 from crud.player_results_crud import sync_player_results_from_context
-from services.task_manager import task_manager
-import json
-from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
-from mot_model.parse_data import process_role_data, get_video_info, init
 from models.annotation import Annotation
-from models.task import Task
 from models.base import SessionLocal
+from models.task import Task
+from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
+from mot_model.parse_data import get_video_info, init, process_role_data
+from services.task_manager import task_manager
 
 
 
@@ -20,7 +30,7 @@ from models.base import SessionLocal
 def process_video(task_id, video_path, coordinates, margin):
     """视频处理主流程（按顺序执行）：添加边框 → 透视变换 → 裁剪 → FairMOT 模型推理"""
     try:
-        video_process_tools = process_video_tools(task_id, video_path, coordinates, margin)
+        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin)
         video_process_tools.add_border_to_video()
         print("边框添加完毕")
         video_process_tools.process_video()
@@ -49,13 +59,13 @@ def process_video(task_id, video_path, coordinates, margin):
         raise
 
 def generate_report(task_id):
-    video_process_tools = process_video_tools(task_id, '', '', 0)
+    video_process_tools = ProcessVideoTools(task_id, '', '', 0)
     video_process_tools.generate_report()
 
 def generate_report_db(task_id):
     """从数据库读取标注角色，重新生成分析报告（区别于 generate_report 使用 KMeans 预测的角色）"""
     try:
-        video_process_tools = process_video_tools(task_id, '', '', 0)
+        video_process_tools = ProcessVideoTools(task_id, '', '', 0)
         video_process_tools.generate_report_db()
     except Exception as e:
         print(f"[ERROR] 报告生成失败 task={task_id}: {e}")
@@ -83,53 +93,29 @@ def process_annotations(task_id: str):
     """
     # 定义路径
     data_storage_path = settings.result_path("data", task_id)
-    after_annotation_file = os.path.join(data_storage_path, "after_annotation.json")
     cropped_anno_file = os.path.join(data_storage_path, "cropped_anno.txt")
     cropped_anno_cleaned_file = os.path.join(data_storage_path, "cropped_anno_cleaned.txt")
 
-    # # 检查文件是否存在
     if not os.path.exists(cropped_anno_file):
         raise FileNotFoundError(f"❌ {cropped_anno_file} not found.")
-    # if not os.path.exists(after_annotation_file):
-    #     raise FileNotFoundError(f"❌ {after_annotation_file} not found.")
-    #
-    # # 读取 `after_annotation.json`
-    # with open(after_annotation_file, "r", encoding="utf-8") as f:
-    #     after_annotation_data = json.load(f)
-    #
-    # # 初始化 track_id 处理规则
-    # assign_map = {}  # 记录 track_id 需要映射到哪个 assigned_track_id
-    # ignored_tracks = set()  # 记录需要忽略的 track_id
-    #
-    # # 遍历 `after_annotation.json` 里的 annotations
-    # for key, annotation in after_annotation_data.get("annotations", {}).items():
-    #     result = annotation.get("result", {})
-    #     action = result.get("action")
-    #     assigned_track_id = result.get("assigned_track_id")
-    #     track_id = str(annotation.get("track_id"))
-    #
-    #     if action == "assign" and assigned_track_id is not None:
-    #         assign_map[track_id] = str(assigned_track_id)  # 记录 track_id → assigned_track_id 映射
-    #     elif action == "ignore":
-    #         ignored_tracks.add(track_id)  # 记录需要忽略的 track_id
 
-    # sql
     db = SessionLocal()
-    # 读取task_id对应的annotation
-    annotations = db.query(Annotation).filter(Annotation.taskId == task_id).all()
-    # 初始化 track_id 处理规则
-    assign_map: Dict[str, str] = {}  # 记录 track_id → assigned_track_id 映射
-    ignored_tracks: Set[str] = set()  # 记录需要忽略的 track_id
-    # 遍历annotations
+    try:
+        annotations = db.query(Annotation).filter(Annotation.taskId == task_id).all()
+    finally:
+        db.close()
+
+    assign_map: Dict[str, str] = {}
+    ignored_tracks: Set[str] = set()
     for annotation in annotations:
         action = annotation.action
         assigned_track_id = annotation.assignedTrackId
-        track_id = str(annotation.trackId)  # 转换为字符串方便匹配
+        track_id = str(annotation.trackId)
 
         if action == "assign" and assigned_track_id is not None:
-            assign_map[track_id] = str(assigned_track_id)  # 记录 track_id → assigned_track_id 映射
+            assign_map[track_id] = str(assigned_track_id)
         elif action == "ignore":
-            ignored_tracks.add(track_id)  # 记录需要忽略的 track_id
+            ignored_tracks.add(track_id)
 
     # 读取 `cropped_anno.txt`
     with open(cropped_anno_file, "r", encoding="utf-8") as f:
@@ -162,22 +148,8 @@ def process_annotations(task_id: str):
 
     return cropped_anno_cleaned_file
 
-import sys
-from PyQt5.QtWidgets import QApplication, QMainWindow, QMessageBox, QSlider, QLabel, QLineEdit, QVBoxLayout, QHBoxLayout
-from PyQt5 import QtCore, QtWidgets
-from PyQt5.QtGui import QImage, QPolygon, QFont, QPainter, QPixmap, QColor, QPen
-from PyQt5.QtCore import Qt, QTimer
-import cv2
-import numpy as np
-import os
-import random
-from tqdm import tqdm
-import pandas as pd
-import matplotlib.pyplot as plt
-import time
 
-
-class process_video_tools():
+class ProcessVideoTools():
     """视频处理管线工具类，封装完整的视频→分析报告流水线。
 
     处理流程：
@@ -379,11 +351,7 @@ class process_video_tools():
     '''
 
     def get_scaled_polygon(self):
-        # frame_height, frame_width, _ = self.frames_in_memory[0].shape
-        x_scale = self.video_width / self.video_width
-        y_scale = self.video_height / self.video_height
-        ret = np.array([(int(p[0] * x_scale), int(p[1] * y_scale)) for p in self.points])
-        return ret
+        return np.array([(int(p[0]), int(p[1])) for p in self.points])
 
     def display_frame_with_points(self, frame_pixmap):
         """
@@ -484,11 +452,8 @@ class process_video_tools():
                     changed_point_x = changed_point[0] / changed_point[2]
                     changed_point_y = changed_point[1] / changed_point[2] - 450
 
-                    # 当前为 1:1 映射，保留缩放接口便于后续适配不同分辨率的视频输出
-                    scale_x = self.video_width / self.video_width
-                    scale_y = self.video_height / self.video_height
-                    scaled_x = int(changed_point_x * scale_x)
-                    scaled_y = int(changed_point_y * scale_y)
+                    scaled_x = int(changed_point_x)
+                    scaled_y = int(changed_point_y)
                     line = f'{split_line[0]},{split_line[1]},{changed_point_x},{changed_point_y},{split_line[10]}'
                     file_txt.write(line + '\n')  # 写入行并换行
                     # 构建 point 字典

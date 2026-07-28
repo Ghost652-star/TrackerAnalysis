@@ -3,7 +3,7 @@ from models.task import Task
 from models.annotation import Annotation
 from models.need_annotation import NeedAnnotation
 from models.association import Association
-from models.player_results import player_results
+from models.player_results import PlayerResults
 
 
 def create_task(db: Session,
@@ -92,7 +92,7 @@ def update_task(db: Session, task_id: str, video_path: str = None, status: str =
 
 
 def delete_task(db: Session, task_id: str):
-    """级联删除任务及关联的 annotation / need_annotation / association / player_results"""
+    """级联删除任务及关联的 annotation / need_annotation / association / PlayerResults"""
     db_task = db.query(Task).filter(Task.taskId == task_id).first()
     if not db_task:
         return None
@@ -101,7 +101,7 @@ def delete_task(db: Session, task_id: str):
     db.query(Annotation).filter(Annotation.taskId == task_id).delete(synchronize_session=False)
     db.query(NeedAnnotation).filter(NeedAnnotation.taskId == task_id).delete(synchronize_session=False)
     db.query(Association).filter(Association.taskId == task_id).delete(synchronize_session=False)
-    db.query(player_results).filter(player_results.taskId == task_id).delete(synchronize_session=False)
+    db.query(PlayerResults).filter(PlayerResults.taskId == task_id).delete(synchronize_session=False)
     db.delete(db_task)
     db.commit()
     return db_task

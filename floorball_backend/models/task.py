@@ -14,4 +14,4 @@ class Task(Base):
     contestName = Column(String(100), default=None)
     taskTime = Column(String(100), default=None)
     margin = Column(Integer, default=None)
-    coordinates = Column(String(100), default=None)
+    coordinates = Column(Text, default=None)
