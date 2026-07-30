@@ -64,7 +64,15 @@
   /* ---------- 工具函数 ---------- */
   function createDefaultColumns(): BasicColumn[] {
     return [
-      { title: '上传时间', dataIndex: 'taskTime', width: 200, editRow: false, sorter: true },
+      {
+        title: '上传时间',
+        dataIndex: 'taskTime',
+        width: 200,
+        editRow: false,
+        sorter: (a: TaskRecord, b: TaskRecord) =>
+          new Date(a.taskTime).getTime() - new Date(b.taskTime).getTime(),
+        defaultSortOrder: 'descend',
+      },
       { title: '比赛名称', dataIndex: 'contestName', width: 200, editRow: true, sorter: true },
     ];
   }
@@ -285,3 +293,10 @@
     console.log('TaskTable mounted');
   });
 </script>
+
+<style lang="less" scoped>
+.basic-table :deep(td) {
+  padding-top: 14px !important;
+  padding-bottom: 14px !important;
+}
+</style>

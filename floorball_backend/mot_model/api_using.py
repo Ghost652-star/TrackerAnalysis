@@ -15,10 +15,17 @@ def get_placeholder_suggestions(report_content, report_type):
     Returns:
         dict: 包含占位符及其对应值的字典。
     """
-    # 初始化DeepSeek客户端
+    # 读取当前激活的 AI provider
+    provider = settings.get_active_provider()
+    if not provider or not provider.get("api_key"):
+        raise RuntimeError(
+            f"AI provider '{settings._active_provider}' 未配置 API Key，请先在设置中配置。"
+        )
+
+    # 初始化 AI 客户端（所有 OpenAI 兼容厂商通用）
     client = OpenAI(
-        base_url=settings.DEEPSEEK_BASE_URL,
-        api_key=settings.DEEPSEEK_API_KEY
+        base_url=provider["base_url"],
+        api_key=provider["api_key"],
     )
     report_name = ""
     # 根据报告类型设置系统提示
@@ -34,9 +41,9 @@ def get_placeholder_suggestions(report_content, report_type):
     else:
         raise ValueError("不支持的报告类型。请选择 '裁判报告'、'球员报告' 或 '团队报告'。")
 
-    # 调用DeepSeek API生成改进建议
+    # 调用 AI API 生成改进建议
     completion = client.chat.completions.create(
-        model="deepseek-chat",  # 使用的模型
+        model=provider["model"],  # 使用配置的模型名
         messages=[
             {
                 "role": "system",

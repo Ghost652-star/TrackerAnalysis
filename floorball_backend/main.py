@@ -629,6 +629,90 @@ async def get_all_player_results_api(db: Session = Depends(get_db)):
 async def get_player_all_results_api(player_id: int, db: Session = Depends(get_db)):
     """获取某个运动员的所有比赛数据"""
     return [_serialize_player_result(r) for r in get_player_all_results(db, player_id)]
+
+
+# ========== AI Provider 管理 ==========
+
+class ProviderConfig(BaseModel):
+    name: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ProviderListUpdate(BaseModel):
+    providers: list[ProviderConfig]
+    active: str
+
+
+class ProviderTestRequest(BaseModel):
+    name: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+@app.get("/api/settings/ai-providers")
+async def get_ai_providers():
+    """返回所有 AI provider 配置（key 脱敏）及当前激活项"""
+    return {
+        "providers": settings.get_providers(),
+        "active": settings._active_provider,
+    }
+
+
+@app.put("/api/settings/ai-providers")
+async def update_ai_providers(data: ProviderListUpdate):
+    """更新 AI provider 运行时配置及激活选择"""
+    providers_dict = [p.model_dump(exclude_none=True) for p in data.providers]
+    settings.update_providers(providers_dict, data.active)
+    return {"message": "AI providers updated"}
+
+
+@app.delete("/api/settings/ai-providers/{name}")
+async def delete_ai_provider(name: str):
+    """删除自定义 AI provider"""
+    if not settings.remove_provider(name):
+        raise HTTPException(
+            status_code=404 if not settings._is_builtin(name) else 400,
+            detail="Cannot remove built-in provider" if settings._is_builtin(name) else "Provider not found",
+        )
+    return {"message": f"Provider '{name}' removed"}
+
+
+@app.post("/api/settings/ai-providers/test")
+async def test_ai_provider(data: ProviderTestRequest):
+    """测试 AI provider 连接"""
+    provider_config = settings.get_provider(data.name) or {}
+    api_key = data.api_key or provider_config.get("api_key", "")
+    base_url = data.base_url or provider_config.get("base_url", "")
+    model = data.model or provider_config.get("model", "")
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No API key configured for testing")
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key)
+        client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=1,
+        )
+        return {"success": True, "message": "Connection successful"}
+    except Exception as e:
+        error_msg = str(e)
+        if "401" in error_msg or "Unauthorized" in error_msg or "Authentication" in error_msg:
+            detail = "Authentication failed: Invalid API key"
+        elif "404" in error_msg or "Not Found" in error_msg:
+            detail = f"Invalid endpoint: {base_url}"
+        elif "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+            detail = "Connection timed out"
+        else:
+            detail = error_msg
+        return {"success": False, "message": detail}
+
+
 if __name__ == "__main__":
 
     import uvicorn

@@ -49,7 +49,7 @@ def get_task(db: Session, task_id: str):
 
 def get_all_tasks(db: Session):
     """获取全部任务列表"""
-    tasks = db.query(Task).all()
+    tasks = db.query(Task).order_by(Task.taskTime.desc()).all()
     return [
         {
             "taskId": task.taskId,
