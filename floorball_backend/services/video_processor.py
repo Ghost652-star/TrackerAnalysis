@@ -511,20 +511,31 @@ class ProcessVideoTools():
     def tracing_model(self):
         """
         调用 FairMOT 多目标跟踪模型进行推理，并读取结果文件。
+        优先使用 GPU，失败时自动回退到 CPU。
         """
 
         print('starting inference...')
 
-        run_mot_jde_inference(
-            model_dir=settings.BASE_DIR+'mot_model/output_inference/fairmot_hrnetv2_w18_dlafpn_30e_576x320',
-            video_file=f'{self.videos_storage_path}/cropped.mp4',
-            device='CPU',
-            threshold=0.001,
-            save_mot_txts=True,
-            output_dir=self.data_storage_path,
-            if_mark=True,
-            task_id = self.task_id
-        )
+        devices = ['GPU', 'CPU']
+        for device in devices:
+            try:
+                run_mot_jde_inference(
+                    model_dir=settings.BASE_DIR+'mot_model/output_inference/fairmot_hrnetv2_w18_dlafpn_30e_576x320',
+                    video_file=f'{self.videos_storage_path}/cropped.mp4',
+                    device=device,
+                    threshold=0.001,
+                    save_mot_txts=True,
+                    output_dir=self.data_storage_path,
+                    if_mark=True,
+                    task_id = self.task_id
+                )
+                print(f'inference completed on {device}')
+                break
+            except Exception as e:
+                print(f'[WARN] {device} inference failed: {e}')
+                if device == 'CPU':
+                    raise  # CPU 也失败则真的出错
+                print(f'[INFO] falling back to CPU...')
 
         self.data = self.read_txt_by_line(f'{self.data_storage_path}/cropped_anno_filled.txt')
 

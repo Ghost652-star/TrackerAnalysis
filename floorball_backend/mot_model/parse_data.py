@@ -91,6 +91,7 @@ def draw_movement(data, entity_id, field_img, output_dir):
     cmap, norm = cm.viridis, Normalize(vmin=0, vmax=data['frame'].max())
     colors = cmap(norm(frames))
 
+    plt.close('all')
     plt.figure(figsize=(32, 16))
     plt.imshow(field_img, interpolation='none')
     for i in range(len(x) - 1):
@@ -119,6 +120,7 @@ def draw_heatmap(data, entity_id, field_img, grid_size=(50, 50), output_dir=None
     x, y = data[data['id'] == entity_id]['x_real'], data[data['id'] == entity_id]['y_real']
     heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
     heatmap /= np.sum(heatmap)
+    plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
     plt.imshow(heatmap, extent=[0, field_width, field_height, 0], cmap='hot', alpha=0.6)
@@ -153,6 +155,7 @@ def draw_team_heatmap(data, field_img, team_color, grid_size=(50, 50), output_di
         heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
         sum_heatmap += heatmap
     sum_heatmap /= np.sum(sum_heatmap)
+    plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
     plt.imshow(sum_heatmap, extent=[0, field_width, field_height, 0], cmap='hot', alpha=0.6)
@@ -658,6 +661,8 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
             team1_total_distance = 0
             team2_total_distance = 0
             for idx, entity_id in enumerate(role_ids):
+                if f"player{entity_id}_trajectory_img" not in context:
+                    continue
                 team = 1 if 'Red' in role_data[role_data['id'] == entity_id]['role'].values[0] else 2
                 if team == 1:
                     team1.update({
