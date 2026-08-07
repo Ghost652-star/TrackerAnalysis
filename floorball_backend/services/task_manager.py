@@ -26,7 +26,7 @@ class TaskManager:
 
         # 如果sql，不需要这个初始化
 
-    def create_task(self, task_id:str,video_path: str,margin:int,coordinates:str):
+    def create_task(self, task_id:str,video_path: str,margin:int,coordinates:str, contest_name: str = None):
         """创建新任务：向数据库插入一条 Task 记录并在内存中注册"""
         db = SessionLocal()
 
@@ -38,7 +38,7 @@ class TaskManager:
                         status="pending",
                         progress=0,
                         currentFrame=0,
-                        contestName=task_id,
+                        contestName=contest_name or task_id,
                         taskTime=currentTime,
                         margin=margin,
                         coordinates=coordinates)

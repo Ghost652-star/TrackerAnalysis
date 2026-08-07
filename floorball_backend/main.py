@@ -81,8 +81,14 @@ async def upload_video(
     with open(video_path, "wb") as buffer:
         buffer.write(await video.read())
 
+    # 用视频文件名（去掉扩展名）作为比赛名称，便于识别；无文件名时回退 task_id
+    contest_name = ""
+    if video.filename:
+        contest_name = os.path.splitext(os.path.basename(video.filename))[0].strip()
+    contest_name = contest_name or task_id
+
     # 初始化任务状态
-    task_manager.create_task(task_id, video_path, margin, coordinates)
+    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name)
 
     # 启动后台任务处理视频
     background_tasks.add_task(
@@ -687,6 +693,65 @@ async def test_ai_provider(data: ProviderTestRequest):
     api_key = data.api_key or provider_config.get("api_key", "")
     base_url = data.base_url or provider_config.get("base_url", "")
     model = data.model or provider_config.get("model", "")
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No API key configured for testing")
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key)
+        client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=1,
+        )
+        return {"success": True, "message": "Connection successful"}
+    except Exception as e:
+        error_msg = str(e)
+        if "401" in error_msg or "Unauthorized" in error_msg or "Authentication" in error_msg:
+            detail = "Authentication failed: Invalid API key"
+        elif "404" in error_msg or "Not Found" in error_msg:
+            detail = f"Invalid endpoint: {base_url}"
+        elif "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+            detail = "Connection timed out"
+        else:
+            detail = error_msg
+        return {"success": False, "message": detail}
+
+
+# ========== 阿里云 DashScope/MaaS 配置管理 ==========
+
+class AliyunConfigUpdate(BaseModel):
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    vl_model: Optional[str] = None
+    llm_model: Optional[str] = None
+    report_model: Optional[str] = None
+    embed_model: Optional[str] = None
+
+
+@app.get("/api/settings/aliyun")
+async def get_aliyun_config():
+    """返回阿里云 RAG 配置（key 脱敏）"""
+    return settings.get_aliyun_config()
+
+
+@app.put("/api/settings/aliyun")
+async def update_aliyun_config(data: AliyunConfigUpdate):
+    """更新阿里云配置：写入 os.environ（立即生效）并持久化到 .env"""
+    try:
+        settings.save_aliyun_config(data.model_dump(exclude_none=True))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存阿里云配置失败: {e}")
+    return settings.get_aliyun_config()
+
+
+@app.post("/api/settings/aliyun/test")
+async def test_aliyun(data: AliyunConfigUpdate):
+    """测试阿里云连接：用 base_url + key 调一次 chat 探针"""
+    base_url = data.base_url or settings.ALIYUN_BASE_URL
+    api_key = data.api_key or settings.ALIYUN_API_KEY
+    model = data.llm_model or settings.ALIYUN_LLM_MODEL  # 用快的文本模型做探针
 
     if not api_key:
         raise HTTPException(status_code=400, detail="No API key configured for testing")

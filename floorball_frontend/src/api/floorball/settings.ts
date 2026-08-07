@@ -3,6 +3,8 @@ import { defHttp } from '@/utils/http/axios';
 enum Api {
   AiProviders = '/api/settings/ai-providers',
   AiProvidersTest = '/api/settings/ai-providers/test',
+  Aliyun = '/api/settings/aliyun',
+  AliyunTest = '/api/settings/aliyun/test',
 }
 
 export interface ProviderItem {
@@ -41,6 +43,45 @@ export interface ProviderTestPayload {
   base_url?: string;
   model?: string;
 }
+
+export interface AliyunConfig {
+  has_api_key: boolean;
+  base_url: string;
+  vl_model: string;
+  llm_model: string;
+  report_model: string;
+  embed_model: string;
+}
+
+export interface AliyunUpdatePayload {
+  api_key?: string;
+  base_url?: string;
+  vl_model?: string;
+  llm_model?: string;
+  report_model?: string;
+  embed_model?: string;
+}
+
+/** 获取阿里云 RAG 配置 */
+export const getAliyunConfigApi = () =>
+  defHttp.get<AliyunConfig>(
+    { url: Api.Aliyun },
+    { isTransformResponse: false },
+  );
+
+/** 保存阿里云 RAG 配置（写入 .env 持久化） */
+export const updateAliyunConfigApi = (data: AliyunUpdatePayload) =>
+  defHttp.put<AliyunConfig>(
+    { url: Api.Aliyun, data },
+    { isTransformResponse: false },
+  );
+
+/** 测试阿里云连接 */
+export const testAliyunApi = (data: AliyunUpdatePayload) =>
+  defHttp.post<ProviderTestResult>(
+    { url: Api.AliyunTest, data },
+    { isTransformResponse: false },
+  );
 
 /** 获取所有 AI provider 配置 */
 export const getAiProvidersApi = () =>

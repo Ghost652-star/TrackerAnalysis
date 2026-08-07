@@ -1,5 +1,11 @@
 import os
 
+from dotenv import load_dotenv, set_key
+
+# 项目根目录的 .env（config.py 位于 floorball_backend/ 下，向上取一层）
+_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
+load_dotenv(_ENV_FILE)
+
 
 class Settings:
     """应用全局配置：数据库连接、API密钥、文件路径等"""
@@ -25,7 +31,7 @@ class Settings:
     AI_PROVIDERS = [
         {
             "name": "deepseek",
-            "api_key": os.environ.get("DEEPSEEK_API_KEY", "sk-30ab1bdc0e4d40bbb3041a67bdb6007d"),
+            "api_key": os.environ.get("DEEPSEEK_API_KEY", ""),
             "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/beta"),
             "model": "deepseek-chat",
         },
@@ -124,7 +130,7 @@ class Settings:
         return False
 
     # DeepSeek API（向前兼容）
-    DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "sk-30ab1bdc0e4d40bbb3041a67bdb6007d")
+    DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
     DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/beta")
     _runtime_api_key: str | None = None
 
@@ -133,6 +139,71 @@ class Settings:
 
     def set_deepseek_api_key(self, key: str) -> None:
         self._runtime_api_key = key
+
+    # --- 阿里云 DashScope/MaaS API（RAG 视觉理解 + 向量检索 + LLM 报告生成）---
+    # 配置来源优先级：运行时（前端保存会写 .env + os.environ）> 系统环境变量 > 内置默认。
+    # 注意：以下均为 property，每次访问实时读 os.environ，前端保存后无需重启即可生效。
+    _ALIYUN_ENV_MAP = {
+        "api_key": "ALIYUN_API_KEY",
+        "base_url": "ALIYUN_BASE_URL",
+        "vl_model": "ALIYUN_VL_MODEL",
+        "llm_model": "ALIYUN_LLM_MODEL",
+        "report_model": "ALIYUN_REPORT_MODEL",
+        "embed_model": "ALIYUN_EMBED_MODEL",
+    }
+    # 默认标准 DashScope 兼容端点；用户可覆盖为自己的 MaaS 地址
+    _DEFAULT_ALIYUN_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+    @property
+    def ALIYUN_API_KEY(self) -> str:
+        return os.environ.get("ALIYUN_API_KEY", "")
+
+    @property
+    def ALIYUN_BASE_URL(self) -> str:
+        return os.environ.get("ALIYUN_BASE_URL", self._DEFAULT_ALIYUN_BASE_URL)
+
+    @property
+    def ALIYUN_VL_MODEL(self) -> str:
+        return os.environ.get("ALIYUN_VL_MODEL", "qwen-vl-plus")
+
+    @property
+    def ALIYUN_LLM_MODEL(self) -> str:
+        return os.environ.get("ALIYUN_LLM_MODEL", "qwen-plus")
+
+    @property
+    def ALIYUN_REPORT_MODEL(self) -> str:
+        return os.environ.get("ALIYUN_REPORT_MODEL", "glm-5.2")
+
+    @property
+    def ALIYUN_EMBED_MODEL(self) -> str:
+        return os.environ.get("ALIYUN_EMBED_MODEL", "text-embedding-v3")
+
+    @property
+    def aliyun_enabled(self) -> bool:
+        """阿里云能力是否可用（配置了 API Key）。"""
+        return bool(self.ALIYUN_API_KEY)
+
+    def get_aliyun_config(self) -> dict:
+        """返回脱敏后的 ALIYUN 配置，供前端展示（key 只给是否已配置）。"""
+        return {
+            "has_api_key": self.aliyun_enabled,
+            "base_url": self.ALIYUN_BASE_URL,
+            "vl_model": self.ALIYUN_VL_MODEL,
+            "llm_model": self.ALIYUN_LLM_MODEL,
+            "report_model": self.ALIYUN_REPORT_MODEL,
+            "embed_model": self.ALIYUN_EMBED_MODEL,
+        }
+
+    def save_aliyun_config(self, config: dict) -> None:
+        """把非空的 ALIYUN 配置写入 os.environ（立即生效）并持久化到 .env。
+
+        空/缺失字段保持原值不动，与 provider"留空则保留"的语义一致，避免误清空。
+        """
+        for field, env_key in self._ALIYUN_ENV_MAP.items():
+            value = config.get(field)
+            if value:
+                os.environ[env_key] = str(value)
+                set_key(_ENV_FILE, env_key, str(value))
 
     # --- 路径工具 ---
 
