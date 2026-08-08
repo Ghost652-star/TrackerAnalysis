@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from config import settings
-from crud.association_crud import create_association, get_associations_by_playerId, update_association
+from crud.association_crud import create_association, get_associations_by_playerId, update_association, delete_association
 from crud.need_annotation_crud import get_annotations
 from crud.player_results_crud import get_all_player_results, get_player_all_results, get_player_result, \
     sync_player_results_from_context
@@ -459,6 +459,87 @@ async def update_player_uuid(player_id: int, db: Session = Depends(get_db)):
         video_uuids=uuids
     )
     return {"message": "Player UUIDs updated successfully"}
+
+
+@app.get("/api/task/{task_id}/association_table")
+async def get_association_table(task_id: str, db: Session = Depends(get_db)):
+    """
+    返回「球员匹配对照表」数据：
+    - 遍历 annotations 表里 action == "keep_new" 的所有 track
+    - 关联到当前 associations 表里的 player_id（如果有）
+    - 每个 track 对应 video_uuids 列表中匹配的照片
+    - 返回前端表格所需的全部字段
+    """
+    from models.annotation import Annotation
+    from models.player import Player
+
+    # 1. 取出所有"有效"标注（keep_new 才需要匹配）
+    annotations = db.query(Annotation).filter(
+        Annotation.taskId == task_id,
+        Annotation.action == "keep_new"
+    ).all()
+
+    # 2. 取出该任务已有的关联
+    associations = db.query(Association).filter(Association.taskId == task_id).all()
+    track_to_player = {a.trackId: a.playerId for a in associations}
+
+    # 3. 取出所有球员
+    players = db.query(Player).all()
+    player_map = {p.playerId: {
+        "playerId": p.playerId,
+        "playerName": p.playerName,
+        "playerPhoto": p.playerPhoto,
+        "playerRole": p.playerRole,
+    } for p in players}
+
+    # 4. 拼出每一行
+    def to_relative_url(path: str) -> str:
+        r"""把 D:\xxx\floorball_backend\results\imgs\task_id\file.jpg 转换为 /imgs/task_id/file.jpg"""
+        if not path:
+            return ""
+        norm = path.replace("\\", "/")
+        marker = "/results/"
+        if marker in norm:
+            return "/results/" + norm.split(marker, 1)[1]
+        return path
+
+    rows = []
+    for ann in annotations:
+        track_id_for_lookup = track_to_player.get(ann.trackId)
+        matched_player = player_map.get(track_id_for_lookup) if track_id_for_lookup else None
+
+        rows.append({
+            "annotationId": ann.annotationId,
+            "trackId": ann.trackId,
+            "frameId": ann.frameId,
+            "role": ann.role,
+            "trackImage": to_relative_url(ann.targetImagePath),
+            "frameImage": to_relative_url(ann.framePath),
+            "tlwh": ann.tlwh,
+            "matchedPlayerId": matched_player["playerId"] if matched_player else None,
+            "matchedPlayerName": matched_player["playerName"] if matched_player else None,
+            "matchedPlayerPhoto": matched_player["playerPhoto"] if matched_player else None,
+            "matchedPlayerRole": matched_player["playerRole"] if matched_player else None,
+            "isMatched": matched_player is not None,
+        })
+
+    return {
+        "task_id": task_id,
+        "rows": rows,
+        "all_players": list(player_map.values()),
+    }
+
+
+@app.delete("/api/task/{task_id}/association/{track_id}")
+async def delete_association_api(task_id: str, track_id: int, db: Session = Depends(get_db)):
+    """取消某个 track 的球员关联（前端对照表「清空」按钮）"""
+    existing = db.query(Association).filter(
+        Association.taskId == task_id,
+        Association.trackId == track_id
+    ).first()
+    if existing:
+        delete_association(db, existing.id)
+    return {"message": "Association deleted"}
 
 
 @app.post("/api/task/{task_id}/associate_database")
