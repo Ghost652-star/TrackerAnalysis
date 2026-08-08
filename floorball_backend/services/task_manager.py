@@ -53,7 +53,9 @@ class TaskManager:
             return new_task.taskId  # 返回任务 ID
         except SQLAlchemyError as e:
             db.rollback()
-            print(f"数据库错误: {e}")
+            print(f"数据库错误(create_task): {e}")
+            import traceback
+            traceback.print_exc()
             return None
         finally:
             db.close()

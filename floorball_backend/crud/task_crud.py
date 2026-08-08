@@ -32,6 +32,8 @@ def create_task(db: Session,
 
 def get_task(db: Session, task_id: str):
     task = db.query(Task).filter(Task.taskId == task_id).first()
+    if not task:
+        return None
     return {
             "taskId": task.taskId,
             "videoPath": task.videoPath,

@@ -80,7 +80,7 @@ def generate_report(template, output_path, content):
             placeholder = f"{{{{ {key} }}}}"
             report_content = report_content.replace(placeholder, str(value))
 
-    placeholder_dict = get_placeholder_suggestions(report_content, template)
+    placeholder_dict = get_placeholder_suggestions(report_content, template, report_dir)
     for key, value in placeholder_dict.items():
         placeholder = f"{{{{ {key} }}}}"
         report_content = report_content.replace(placeholder, str(value))

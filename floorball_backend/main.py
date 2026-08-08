@@ -43,6 +43,21 @@ from crud.task_crud import  delete_task, update_task, get_task, get_all_tasks
 from models.annotation import Annotation
 
 Base.metadata.create_all(bind=engine)
+
+# Existing DBs may still have coordinates VARCHAR(100); widen for keyframe JSON
+def _ensure_task_coordinates_column():
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "ALTER TABLE tasks MODIFY COLUMN coordinates TEXT NULL"
+            )
+            print("[OK] tasks.coordinates ensured as TEXT")
+    except Exception as e:
+        # Non-MySQL or already compatible — ignore
+        print(f"[WARN] skip alter tasks.coordinates: {e}")
+
+_ensure_task_coordinates_column()
+
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
@@ -87,7 +102,18 @@ async def upload_video(
         buffer.write(await video.read())
 
     # 初始化任务状态
-    task_manager.create_task(task_id, video_path, margin, coordinates)
+    created = task_manager.create_task(task_id, video_path, margin, coordinates)
+    if not created:
+        # 清理已保存视频，避免脏文件
+        try:
+            if os.path.isfile(video_path):
+                os.remove(video_path)
+        except OSError:
+            pass
+        raise HTTPException(
+            status_code=500,
+            detail="创建任务失败（常见原因：数据库 coordinates 字段过短或 MySQL 未启动）。请查看后端日志。",
+        )
 
     # 启动后台任务处理视频
     background_tasks.add_task(

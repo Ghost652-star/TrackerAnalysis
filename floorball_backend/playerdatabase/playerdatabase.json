@@ -107,7 +107,7 @@
             "playerId": 195,
             "playerName": "\u65b0\u8fd0\u52a8\u5458",
             "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\0a48083ec56247c683846061dcc3b0d9\u65b0\u8fd0\u52a8\u5458.jpg",
-            "playerRole": "Red GoalKeeper",
+            "playerRole": "Red Player",
             "videoUuids": []
         },
         {
@@ -121,7 +121,7 @@
             "playerId": 218,
             "playerName": "4",
             "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend2/playerdatabase/photos\\a8740e7ac761436eba2f50c5f50204234.jpg",
-            "playerRole": "Red GoalKeeper",
+            "playerRole": "Red Player",
             "videoUuids": []
         },
         {
@@ -149,7 +149,7 @@
             "playerId": 4,
             "playerName": "\u65b0\u589e\u961f\u54584",
             "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\407a4411fda5472cbc94fd3fd73c6d52\u65b0\u589e\u961f\u54584.jpg",
-            "playerRole": "Goalkeeper",
+            "playerRole": "Red Player",
             "videoUuids": []
         },
         {
@@ -177,7 +177,7 @@
             "playerId": 4,
             "playerName": "\u65b0\u589e\u961f\u54584",
             "playerPhoto": "D:/lessons/3B/floorball_analysis_system/code/floorball_backend/playerdatabase/photos\\98401dd81ac84e0781745b48832c89de\u65b0\u589e\u961f\u54584.jpg",
-            "playerRole": "Goalkeeper",
+            "playerRole": "Red Player",
             "videoUuids": []
         },
         {

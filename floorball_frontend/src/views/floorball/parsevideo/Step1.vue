@@ -1,7 +1,11 @@
 <template>
   <div class="step1">
     <div class="step1-form">
-      <p>上传待分析的比赛视频</p>
+      <div class="upload-hint">
+        <Icon icon="mdi:cloud-upload-outline" :size="36" class="upload-hint-icon" />
+        <p>上传待分析的比赛视频</p>
+        <span class="upload-formats">支持 MP4 / AVI / MOV / MKV / FLV / WMV</span>
+      </div>
       <BasicUpload
         :maxSize="0"
         :maxNumber="1"
@@ -14,23 +18,18 @@
       <a-button
         type="primary"
         @click="onSubmit"
-        style="align-items: center; justify-content: center; margin-top: 20px"
+        class="submit-btn"
         :disabled="isButtonDisabled"
       >
         下一步
       </a-button>
     </div>
-
-    <Divider />
-
-    <h3>说明</h3>
-    <h4>本网站及其技术由东华大学计算机科学与技术学院开发，智能系统仅供校内软式曲棍球集训队试用</h4>
   </div>
 </template>
 
 <script lang="ts" setup>
   import { BasicUpload } from '@/components/Upload';
-  import { Divider } from 'ant-design-vue';
+  import Icon from '@/components/Icon/Icon.vue';
   import { ref } from 'vue';
 
   const emit = defineEmits(['next', 'task-id', 'borderWidth']);
@@ -38,10 +37,11 @@
   // Button disabled state
   const isButtonDisabled = ref(true);
 
-  // Handle task ID change
+  // Handle task ID change — upload succeeded, go to analysis step
   function handleTaskIdChange(receivedTaskId: string) {
     isButtonDisabled.value = false;
     emit('task-id', receivedTaskId);
+    emit('next');
   }
 
   // Handle border width change
@@ -56,29 +56,36 @@
 </script>
 
 <style lang="less" scoped>
-  .step1 {
-    &-form {
-      width: 450px;
-      margin: 0 auto;
-      text-align: center;
-    }
+  .step1-form {
+    width: 450px;
+    margin: 0 auto;
+    text-align: center;
+  }
 
-    h3 {
-      margin: 0 0 12px;
-      color: @text-color-base;
-      font-size: 16px;
-      line-height: 32px;
-    }
+  .upload-hint {
+    margin-bottom: 20px;
 
-    h4 {
-      margin: 0 0 4px;
-      color: @text-color-base;
-      font-size: 14px;
-      line-height: 22px;
+    &-icon {
+      color: #ee6c4d;
+      opacity: 0.7;
     }
 
     p {
+      margin: 8px 0 4px;
+      font-size: 15px;
+      font-weight: 600;
       color: @text-color-base;
     }
+  }
+
+  .upload-formats {
+    font-size: 12px;
+    color: @text-color-secondary;
+  }
+
+  .submit-btn {
+    margin-top: 20px;
+    min-width: 120px;
+    border-radius: 6px;
   }
 </style>
