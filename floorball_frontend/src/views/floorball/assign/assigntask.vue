@@ -15,6 +15,10 @@
 </template>
 
 <script setup>
+  /**
+   * assigntask：图像标注遮罩组件
+   * 在原始视频帧上根据 tlwh 坐标绘制边框遮罩（用于人工校正时高亮球员位置）
+   */
   import { defineProps, ref, reactive } from 'vue';
 
   // 组件的 props 定义

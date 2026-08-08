@@ -22,15 +22,17 @@
 
   const { createMessage } = useMessage();
 
+  // 三个处理阶段的进度百分比（0-100）
   const progressStatus = ref({
-    addingBorders: 0,
-    cropping: 0,
-    processing: 0,
+    addingBorders: 0,    // 加边框
+    cropping: 0,         // 裁剪
+    processing: 0,       // 模型推理
   });
 
   const isProcessing = ref(true);
   const showResultDialog = ref(false);
 
+  // 总进度 = 加边框(10%) + 裁剪(20%) + 模型推理(70%)
   const totalProgress = computed(() => {
     return (
       progressStatus.value.addingBorders * 0.1 +
@@ -152,6 +154,7 @@
   }
 
   // 修改任务完成时的进度更新
+  // 轮询任务状态：先立即查一次，之后每 ~1 秒查一次
   const pollTaskStatus = async () => {
     if (props.taskId === ' ') return;
 

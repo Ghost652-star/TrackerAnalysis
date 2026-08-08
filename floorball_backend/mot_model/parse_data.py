@@ -91,6 +91,7 @@ def draw_movement(data, entity_id, field_img, output_dir):
     cmap, norm = cm.viridis, Normalize(vmin=0, vmax=data['frame'].max())
     colors = cmap(norm(frames))
 
+    plt.close('all')
     plt.figure(figsize=(32, 16))
     plt.imshow(field_img, interpolation='none')
     for i in range(len(x) - 1):
@@ -119,6 +120,7 @@ def draw_heatmap(data, entity_id, field_img, grid_size=(50, 50), output_dir=None
     x, y = data[data['id'] == entity_id]['x_real'], data[data['id'] == entity_id]['y_real']
     heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
     heatmap /= np.sum(heatmap)
+    plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
     plt.imshow(heatmap, extent=[0, field_width, field_height, 0], cmap='hot', alpha=0.6)
@@ -153,6 +155,7 @@ def draw_team_heatmap(data, field_img, team_color, grid_size=(50, 50), output_di
         heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
         sum_heatmap += heatmap
     sum_heatmap /= np.sum(sum_heatmap)
+    plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
     plt.imshow(sum_heatmap, extent=[0, field_width, field_height, 0], cmap='hot', alpha=0.6)
@@ -392,6 +395,11 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
     frames = entity_data['frame']
     x_diff, y_diff = np.diff(x), np.diff(y)
     speed = np.sqrt(x_diff ** 2 + y_diff ** 2) / fps
+
+    if len(speed) < 2:
+        # 数据点太少，无法计算加速度，返回空值
+        return "", 0, [], []
+
     acceleration = np.diff(speed) / fps
 
     # 创建双坐标轴
@@ -399,8 +407,9 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
 
     # 绘制速度
     ax1.plot(frames.iloc[1:], speed, label='Speed', color='blue')
-    ax1.scatter(frames.iloc[np.argmax(speed)], speed[np.argmax(speed)], color='green', s=100, label='Max Speed')
-    ax1.scatter(frames.iloc[np.argmin(speed)], speed[np.argmin(speed)], color='black', s=100, label='Min Speed')
+    if len(speed) > 0:
+        ax1.scatter(frames.iloc[np.argmax(speed)], speed[np.argmax(speed)], color='green', s=100, label='Max Speed')
+        ax1.scatter(frames.iloc[np.argmin(speed)], speed[np.argmin(speed)], color='black', s=100, label='Min Speed')
     ax1.set_xlabel('Frame Index', fontsize=14)
     ax1.set_ylabel('Speed', fontsize=14, color='blue')
     ax1.tick_params(axis='y', labelcolor='blue')
@@ -408,8 +417,9 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
     # 创建共享 x 轴的右侧坐标轴
     ax2 = ax1.twinx()
     ax2.plot(frames.iloc[2:], acceleration, label='Acceleration', color='red')
-    ax2.scatter(frames.iloc[np.argmax(acceleration) + 1], acceleration[np.argmax(acceleration)], color='red', s=100, label='Max Acceleration')
-    ax2.scatter(frames.iloc[np.argmin(acceleration) + 1], acceleration[np.argmin(acceleration)], color='purple', s=100, label='Min Acceleration')
+    if len(acceleration) > 0:
+        ax2.scatter(frames.iloc[np.argmax(acceleration) + 1], acceleration[np.argmax(acceleration)], color='red', s=100, label='Max Acceleration')
+        ax2.scatter(frames.iloc[np.argmin(acceleration) + 1], acceleration[np.argmin(acceleration)], color='purple', s=100, label='Min Acceleration')
     ax2.set_ylabel('Acceleration', fontsize=14, color='red')
     ax2.tick_params(axis='y', labelcolor='red')
 
@@ -417,7 +427,6 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
     fig.legend(loc='upper right', fontsize=12)
     plt.title(f'Entity {entity_id} Speed and Acceleration', fontsize=20)
     plt.savefig(f'{output_dir}/entity_{entity_id}_speed_acceleration.png')
-    # plt.show()
     plt.close()
 
     # 高强度跑动时间
@@ -590,6 +599,11 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
         blinds = []
         idx = 1
         for idx, entity_id in tqdm(enumerate(role_ids), desc=f"Processing {role} data", total = len(role_ids)):
+            entity_data = role_data[role_data['id'] == entity_id]
+            if len(entity_data) < 3:
+                print(f"Skipping {role} {entity_id}: only {len(entity_data)} tracking frames, too few for report")
+                continue
+
             task_manager.update_progress(task_id=task_id, current_frame=idx, total_frames=len(role_ids), status=f"generating {role} report...")
             # 绘制运动轨迹
             movement_path = draw_movement(role_data, entity_id, field_img, output_dir)
@@ -625,7 +639,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
                 context.update({
                     f"{prefix}{idx}_speed_acceleration_img": speed_curve_path,
                     f"{prefix}{idx}_high_intensity_time": high_intensity_time,
-                    f"{prefix}{idx}_team": 1 if 'Red' in role_data[role_data['id'] == entity_id]['role'].values[0] else 2,
+                    f"{prefix}{idx}_team": 1 if 'Red' in entity_data['role'].values[0] else 2,
                     f"{prefix}{idx}_speeds": speed,
                     f"{prefix}{idx}_acceleration": acceleration,
                 })
@@ -651,6 +665,8 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
             team1_total_distance = 0
             team2_total_distance = 0
             for idx, entity_id in enumerate(role_ids):
+                if f"player{entity_id}_trajectory_img" not in context:
+                    continue
                 team = 1 if 'Red' in role_data[role_data['id'] == entity_id]['role'].values[0] else 2
                 if team == 1:
                     team1.update({

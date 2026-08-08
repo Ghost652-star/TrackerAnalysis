@@ -35,9 +35,15 @@ dist/
 # ========== 临时文件 ==========
 *.log
 *.bak
+*.mjs
 .gitattributes
 .claude.md
 AGENTS.md
+dev_err.txt
+dev_log.txt
+
+# ========== 本地依赖 ==========
+vendor/
 
 # ========== 大模型文件 ==========
 *.pkl

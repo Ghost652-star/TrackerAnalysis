@@ -14,6 +14,10 @@
 </template>
 
 <script lang="ts" setup>
+  /**
+   * taskTable：视频分析任务管理表格
+   * 展示所有历史任务的状态、进度和时间，支持删除
+   */
   import { ref, computed, onMounted, defineProps, h } from 'vue';
   import { cloneDeep } from 'lodash-es';
   import {
@@ -60,7 +64,15 @@
   /* ---------- 工具函数 ---------- */
   function createDefaultColumns(): BasicColumn[] {
     return [
-      { title: '上传时间', dataIndex: 'taskTime', width: 200, editRow: false, sorter: true },
+      {
+        title: '上传时间',
+        dataIndex: 'taskTime',
+        width: 200,
+        editRow: false,
+        sorter: (a: TaskRecord, b: TaskRecord) =>
+          new Date(a.taskTime).getTime() - new Date(b.taskTime).getTime(),
+        defaultSortOrder: 'descend',
+      },
       { title: '比赛名称', dataIndex: 'contestName', width: 200, editRow: true, sorter: true },
     ];
   }
@@ -281,3 +293,10 @@
     console.log('TaskTable mounted');
   });
 </script>
+
+<style lang="less" scoped>
+.basic-table :deep(td) {
+  padding-top: 14px !important;
+  padding-bottom: 14px !important;
+}
+</style>

@@ -26,6 +26,7 @@ import glob
 from typing import List, Dict, Optional
 
 import numpy as np
+from config import settings
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _KB_DIR = os.path.join(_BASE_DIR, "..", "knowledge_base")
@@ -357,6 +358,31 @@ def retrieve_tactics(
     Returns:
         拼接好的战术参考文本，可直接注入 LLM prompt。无匹配时返回空字符串。
     """
+    # 未配置阿里云 key 时直接走关键词匹配，避免无效的网络请求
+    if not settings.aliyun_enabled:
+        chunks = _keyword_retrieve(
+            _extract_keywords(report_type, analysis_text), top_k=top_k
+        )
+    else:
+        chunks = _retrieve_dashscope(report_type, analysis_text, top_k)
+
+    if not chunks:
+        return ""
+
+    parts = ["## 战术知识库参考\n"]
+    for chunk in chunks:
+        parts.append(f"### {chunk['title']}（来源：{chunk['file']}）\n")
+        parts.append(chunk["text"])
+        parts.append("")
+    return "\n".join(parts)
+
+
+def _retrieve_dashscope(
+    report_type: str,
+    analysis_text: str,
+    top_k: int = 6,
+) -> List[Dict[str, str]]:
+    """使用 DashScope 向量检索；失败时降级为关键词匹配。"""
     retriever = _get_dashscope_retriever()
 
     if retriever is not None:
@@ -374,15 +400,8 @@ def retrieve_tactics(
             _extract_keywords(report_type, analysis_text), top_k=top_k
         )
 
-    if not chunks:
-        return ""
-
-    parts = ["## 战术知识库参考\n"]
-    for chunk in chunks:
-        parts.append(f"### {chunk['title']}（来源：{chunk['file']}）\n")
-        parts.append(chunk["text"])
-        parts.append("")
-    return "\n".join(parts)
+    # 返回 chunk 列表，由 retrieve_tactics 统一拼接格式
+    return chunks
 
 
 # ---------------------------------------------------------------------------

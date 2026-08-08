@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models.association import Association
-from models.player_results import player_results
+from models.player_results import PlayerResults
 from typing import List, Optional
 
 # **1. 创建运动员比赛数据**
@@ -13,7 +13,8 @@ def create_player_result(db: Session, player_id: int, task_id: str, track_path: 
                          total_movement: float, change_direction_times: int, speed_list: str,
                          acceleration_list: str, high_intensity_running_time: float,
                          heat_map_path: str, turn_time: float = 0.0):
-    new_result = player_results(
+    """创建单场比赛的球员分析结果记录"""
+    new_result = PlayerResults(
         playerId=player_id,
         taskId=task_id,
         trackPath=track_path,
@@ -31,20 +32,20 @@ def create_player_result(db: Session, player_id: int, task_id: str, track_path: 
     return new_result
 
 # **2. 查询某个运动员在某个任务中的比赛数据**
-def get_player_result(db: Session, player_id: int, task_id: str) -> Optional[player_results]:
-    return db.query(player_results).filter(
-        player_results.playerId == player_id,
-        player_results.taskId == task_id
+def get_player_result(db: Session, player_id: int, task_id: str) -> Optional[PlayerResults]:
+    return db.query(PlayerResults).filter(
+        PlayerResults.playerId == player_id,
+        PlayerResults.taskId == task_id
     ).first()
 
 # **3. 查询所有运动员的比赛数据**
-def get_all_player_results(db: Session) -> List[player_results]:
-    return db.query(player_results).all()
+def get_all_player_results(db: Session) -> List[PlayerResults]:
+    return db.query(PlayerResults).all()
 
 # 查询某个运动员的所有比赛数据
-def get_player_all_results(db: Session, player_id: int) -> List[player_results]:
-    return db.query(player_results).filter(
-        player_results.playerId == player_id
+def get_player_all_results(db: Session, player_id: int) -> List[PlayerResults]:
+    return db.query(PlayerResults).filter(
+        PlayerResults.playerId == player_id
     ).all()
 
 # **4. 更新运动员比赛数据**
@@ -62,7 +63,7 @@ def update_player_result(db: Session, player_id: int, task_id: str, updates: dic
     return result
 
 def sync_player_results_from_context(db: Session, task_id: str) -> int:
-    """将 player_context.json 中的指标与图片路径写入 player_results（依赖 associations 表）。"""
+    """将 player_context.json 中的指标与图片路径写入 PlayerResults（依赖 associations 表）。"""
     context_path = settings.result_path("data", task_id, "player_context.json")
     if not os.path.exists(context_path):
         return 0

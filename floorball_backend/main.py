@@ -1,47 +1,43 @@
-import torch  # 必须在 paddle 之前导入，否则 shm.dll 加载失败
-import math
-import time
-from typing import Optional
-from fastapi import UploadFile, File, BackgroundTasks, Form, Depends, Body
-from sqlalchemy.orm import Session
-from crud.association_crud import update_association, create_association, get_associations_by_playerId, \
-    get_associations_by_task
-from crud.player_results_crud import create_player_result, get_player_result, get_all_player_results, \
-    get_player_all_results, sync_player_results_from_context
-from models.association import Association
-from models.task import Task
-from services.task_manager import task_manager
-from services.video_processor import process_video
-from services.player_data_manager import player_data_manager
-from services.annotation_manager import AnnotationManager
-from config import settings
-import uuid
-import logging
-from uuid import uuid4
-from fastapi.responses import JSONResponse
-import cv2
+import asyncio
 import json
-import tempfile
-from pydantic import BaseModel
-from fastapi import HTTPException
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
-from zipfile import ZipFile
+import logging
 import os
-from services.video_processor import process_annotations
-from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save,generate_annotated_video
-from services.association_database_action import generate_need_association_database, process_association_and_update_txt
-from models.base import Base, engine
-from crud.need_annotation_crud import get_annotations
-from models.base import SessionLocal
-from services.video_processor import generate_report_db
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from services.role_cluster import cluster_role_from_db
-from services.face_recognition_db import  match_image
-from crud.task_crud import  delete_task, update_task, get_task, get_all_tasks
-from models.annotation import Annotation
+import shutil
+import tempfile
+import uuid
+from typing import Optional
+from uuid import uuid4
+from zipfile import ZipFile
 
+import cv2
+import torch  # 必须在 paddle 之前导入，否则 shm.dll 加载失败
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from config import settings
+from crud.association_crud import create_association, get_associations_by_playerId, update_association
+from crud.need_annotation_crud import get_annotations
+from crud.player_results_crud import get_all_player_results, get_player_all_results, get_player_result, \
+    sync_player_results_from_context
+from crud.task_crud import delete_task, get_all_tasks, get_task, update_task
+from models.annotation import Annotation
+from models.association import Association
+from models.base import Base, engine, SessionLocal
+from models.task import Task
+from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save, generate_annotated_video
+from services.annotation_manager import AnnotationManager
+from services.association_database_action import generate_need_association_database, process_association_and_update_txt
+from services.face_recognition_db import match_image
+from services.player_data_manager import player_data_manager
+from services.role_cluster import cluster_role_from_db
+from services.task_manager import task_manager
+from services.video_processor import generate_report_db, process_annotations, process_video
+
+# 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
 
 # Existing DBs may still have coordinates VARCHAR(100); widen for keyframe JSON
@@ -84,9 +80,8 @@ def get_db():
 async def upload_video(
         background_tasks: BackgroundTasks,
         video: UploadFile = File(...),
-        margin: int = Form(...),
-        coordinates: str = Form(...)
-
+        margin: int = Form(...),         # 场地外扩边框宽度（像素）
+        coordinates: str = Form(...)     # 场地四个角点的 JSON 坐标 [{x,y}, ...]
 ):
 
     # 生成唯一任务ID
@@ -101,19 +96,14 @@ async def upload_video(
     with open(video_path, "wb") as buffer:
         buffer.write(await video.read())
 
+    # 用视频文件名（去掉扩展名）作为比赛名称，便于识别；无文件名时回退 task_id
+    contest_name = ""
+    if video.filename:
+        contest_name = os.path.splitext(os.path.basename(video.filename))[0].strip()
+    contest_name = contest_name or task_id
+
     # 初始化任务状态
-    created = task_manager.create_task(task_id, video_path, margin, coordinates)
-    if not created:
-        # 清理已保存视频，避免脏文件
-        try:
-            if os.path.isfile(video_path):
-                os.remove(video_path)
-        except OSError:
-            pass
-        raise HTTPException(
-            status_code=500,
-            detail="创建任务失败（常见原因：数据库 coordinates 字段过短或 MySQL 未启动）。请查看后端日志。",
-        )
+    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name)
 
     # 启动后台任务处理视频
     background_tasks.add_task(
@@ -146,14 +136,11 @@ async def get_status(task_id: str):
 @app.get("/api/fetchresult/{task_id}")
 async def fetch_result(task_id: str):
     task = task_manager.get_task(task_id)
-    if task["status"] != "completed":
+    if task.status != "completed":
         return JSONResponse(status_code=400, content={"message": "Task not completed"})
 
-    # 返回结果文件路径（示例）
-    result_dir = task["result_path"]
     return {
         "video": f"/results/{task_id}/processed_video.mp4",
-        # "images": [f"/results/{task_id}/frame_{i}.jpg" for i in range(task["current_frame"])],
         "report": f"/results/{task_id}/report.md"
     }
 
@@ -296,17 +283,6 @@ async def update_player(
 @app.get("/api/task/{task_id}/annotations")
 async def get_annotation(task_id: str, db: Session = Depends(get_db)):
     """获取当前需要标注的项"""
-    # # 初始化 AnnotationManager
-    # annotation_manager = AnnotationManager(task_id=task_id, base_dir=settings.BASE_DIR)
-    # # 直接返回整个 need_annotation.json 文件内容
-    # need_annotation_file = annotation_manager.need_annotation_file
-    # # 如果文件不存在，返回错误
-    # if not os.path.exists(need_annotation_file):
-    #     raise HTTPException(status_code=404, detail="Annotation data not found")
-    # with open(need_annotation_file, "r", encoding="utf-8") as file:
-    #     data = json.load(file)
-    # return data  # 返回所有需要标注的数据（`need_annotation.json`）
-
     # 分配角色
     cluster_role_from_db(db, task_id)
 
@@ -332,8 +308,6 @@ async def get_annotation(task_id: str, db: Session = Depends(get_db)):
             "role_predict": a.predict_role,
             "status": a.status
         }
-        # upload_annotation(task_id,str(a.annotationId),AnnotationUpdate(action="keep_new", role=a.predict_role))
-        # 把annotation初始化为keep_new
         result = {"action": "keep_new", "assigned_track_id": None, "role": a.predict_role}
         annotation_manager.upload_annotation(str(a.annotationId), result)
         # time.sleep(0.1)
@@ -365,12 +339,13 @@ def upload_annotation(
 
 @app.post("/api/task/{task_id}/complete_annotation")
 async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
+    """标注完成后的后处理管线：清理轨迹 → 填充数据 → 生成标注视频 → 异步生成分析报告"""
     """
     标注完成后，处理 cropped_anno.txt 并生成 cleaned 和 filled 文件。
     """
     try:
-        cropped_anno_cleaned_file = process_annotations(task_id)
-        clean_filter_fill_save(cropped_anno_cleaned_file)
+        cropped_anno_cleaned_file = await asyncio.to_thread(process_annotations, task_id)
+        await asyncio.to_thread(clean_filter_fill_save, cropped_anno_cleaned_file)
         # 生成视频
         video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
         background_tasks.add_task(generate_annotated_video, task_id, video_path)
@@ -405,7 +380,7 @@ async def get_need_association_database(task_id: str,target_team: Optional[str] 
     # 读取数据库 player 数据
     player_data = player_data_manager.get_all_players()
     # 生成图像路径 -> playerId 映射
-    known_image_map = {player["playerPhoto"]: player["playerId"] for player in player_data}
+    known_image_map = {player["playerPhoto"]: player["playerId"] for player in player_data if player["playerPhoto"]}
 
     # 按照role["role"]划分为两个列表，分别是Red Player和Blue Player
     red_player_list = []
@@ -600,13 +575,6 @@ async def get_task_api(task_id: str, db: Session = Depends(get_db)):
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    # return {
-    #     "video_path": task.videoPath,
-    #     "status": task.status,
-    #     "progress": task.progress,
-    #     "current_frame": task.currentFrame,
-    #     "result_path": task.resultPath
-    # }
     return task
 
 @app.delete("/api/task/{task_id}")
@@ -614,8 +582,6 @@ async def delete_task_api(task_id: str, db: Session = Depends(get_db)):
     """
     删除任务及其关联数据、本地文件
     """
-    import shutil
-
     task = delete_task(db, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -649,73 +615,184 @@ async def update_task_api(
     return {"message": "Task updated successfully"}
 
 
+def _serialize_player_result(r):
+    """将 player_results ORM 对象序列化为 API 响应 dict"""
+    return {
+        "player_id": r.playerId,
+        "task_id": r.taskId,
+        "track_path": r.trackPath,
+        "total_movement": r.totalMovement,
+        "change_direction_times": r.changeDirectionTimes,
+        "speed_list": r.speedList,
+        "acceleration_list": r.accelerationList,
+        "high_intensity_running_time": r.highIntensityRunningTime,
+        "heat_map_path": r.heatMapPath,
+        "turn_time": r.turnTime,
+    }
+
+
 @app.get("/api/player/{player_id}/task/{task_id}")
 async def get_player_result_api(player_id: int, task_id: str, db: Session = Depends(get_db)):
-    """
-    获取指定运动员的特定比赛数据
-    """
+    """获取指定运动员的特定比赛数据"""
     result = get_player_result(db, player_id, task_id)
     if not result:
         raise HTTPException(status_code=404, detail="Player result not found")
-
-    return {
-        "player_id": result.playerId,
-        "task_id": result.taskId,
-        "track_path": result.trackPath,
-        "total_movement": result.totalMovement,
-        "change_direction_times": result.changeDirectionTimes,
-        "speed_list": result.speedList,
-        "acceleration_list": result.accelerationList,
-        "high_intensity_running_time": result.highIntensityRunningTime,
-        "heat_map_path": result.heatMapPath,
-        "turn_time": result.turnTime
-    }
+    return _serialize_player_result(result)
 
 
 @app.get("/api/players/results")
 async def get_all_player_results_api(db: Session = Depends(get_db)):
-    """
-    获取所有运动员的比赛数据
-    """
-    results = get_all_player_results(db)
-    return [
-        {
-            "player_id": result.playerId,
-            "task_id": result.taskId,
-            "track_path": result.trackPath,
-            "total_movement": result.totalMovement,
-            "change_direction_times": result.changeDirectionTimes,
-            "speed_list": result.speedList,
-            "acceleration_list": result.accelerationList,
-            "high_intensity_running_time": result.highIntensityRunningTime,
-            "heat_map_path": result.heatMapPath,
-            "turn_time": result.turnTime
-        }
-        for result in results
-    ]
+    """获取所有运动员的比赛数据"""
+    return [_serialize_player_result(r) for r in get_all_player_results(db)]
 
 
 @app.get("/api/player/{player_id}/results")
 async def get_player_all_results_api(player_id: int, db: Session = Depends(get_db)):
-    """
-    获取某个运动员的所有比赛数据
-    """
-    results = get_player_all_results(db, player_id)
-    return [
-        {
-            "player_id": result.playerId,
-            "task_id": result.taskId,
-            "track_path": result.trackPath,
-            "total_movement": result.totalMovement,
-            "change_direction_times": result.changeDirectionTimes,
-            "speed_list": result.speedList,
-            "acceleration_list": result.accelerationList,
-            "high_intensity_running_time": result.highIntensityRunningTime,
-            "heat_map_path": result.heatMapPath,
-            "turn_time": result.turnTime
-        }
-        for result in results
-    ]
+    """获取某个运动员的所有比赛数据"""
+    return [_serialize_player_result(r) for r in get_player_all_results(db, player_id)]
+
+
+# ========== AI Provider 管理 ==========
+
+class ProviderConfig(BaseModel):
+    name: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ProviderListUpdate(BaseModel):
+    providers: list[ProviderConfig]
+    active: str
+
+
+class ProviderTestRequest(BaseModel):
+    name: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+@app.get("/api/settings/ai-providers")
+async def get_ai_providers():
+    """返回所有 AI provider 配置（key 脱敏）及当前激活项"""
+    return {
+        "providers": settings.get_providers(),
+        "active": settings._active_provider,
+    }
+
+
+@app.put("/api/settings/ai-providers")
+async def update_ai_providers(data: ProviderListUpdate):
+    """更新 AI provider 运行时配置及激活选择"""
+    providers_dict = [p.model_dump(exclude_none=True) for p in data.providers]
+    settings.update_providers(providers_dict, data.active)
+    return {"message": "AI providers updated"}
+
+
+@app.delete("/api/settings/ai-providers/{name}")
+async def delete_ai_provider(name: str):
+    """删除自定义 AI provider"""
+    if not settings.remove_provider(name):
+        raise HTTPException(
+            status_code=404 if not settings._is_builtin(name) else 400,
+            detail="Cannot remove built-in provider" if settings._is_builtin(name) else "Provider not found",
+        )
+    return {"message": f"Provider '{name}' removed"}
+
+
+@app.post("/api/settings/ai-providers/test")
+async def test_ai_provider(data: ProviderTestRequest):
+    """测试 AI provider 连接"""
+    provider_config = settings.get_provider(data.name) or {}
+    api_key = data.api_key or provider_config.get("api_key", "")
+    base_url = data.base_url or provider_config.get("base_url", "")
+    model = data.model or provider_config.get("model", "")
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No API key configured for testing")
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key)
+        client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=1,
+        )
+        return {"success": True, "message": "Connection successful"}
+    except Exception as e:
+        error_msg = str(e)
+        if "401" in error_msg or "Unauthorized" in error_msg or "Authentication" in error_msg:
+            detail = "Authentication failed: Invalid API key"
+        elif "404" in error_msg or "Not Found" in error_msg:
+            detail = f"Invalid endpoint: {base_url}"
+        elif "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+            detail = "Connection timed out"
+        else:
+            detail = error_msg
+        return {"success": False, "message": detail}
+
+
+# ========== 阿里云 DashScope/MaaS 配置管理 ==========
+
+class AliyunConfigUpdate(BaseModel):
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    vl_model: Optional[str] = None
+    llm_model: Optional[str] = None
+    report_model: Optional[str] = None
+    embed_model: Optional[str] = None
+
+
+@app.get("/api/settings/aliyun")
+async def get_aliyun_config():
+    """返回阿里云 RAG 配置（key 脱敏）"""
+    return settings.get_aliyun_config()
+
+
+@app.put("/api/settings/aliyun")
+async def update_aliyun_config(data: AliyunConfigUpdate):
+    """更新阿里云配置：写入 os.environ（立即生效）并持久化到 .env"""
+    try:
+        settings.save_aliyun_config(data.model_dump(exclude_none=True))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存阿里云配置失败: {e}")
+    return settings.get_aliyun_config()
+
+
+@app.post("/api/settings/aliyun/test")
+async def test_aliyun(data: AliyunConfigUpdate):
+    """测试阿里云连接：用 base_url + key 调一次 chat 探针"""
+    base_url = data.base_url or settings.ALIYUN_BASE_URL
+    api_key = data.api_key or settings.ALIYUN_API_KEY
+    model = data.llm_model or settings.ALIYUN_LLM_MODEL  # 用快的文本模型做探针
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No API key configured for testing")
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key)
+        client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": "test"}],
+            max_tokens=1,
+        )
+        return {"success": True, "message": "Connection successful"}
+    except Exception as e:
+        error_msg = str(e)
+        if "401" in error_msg or "Unauthorized" in error_msg or "Authentication" in error_msg:
+            detail = "Authentication failed: Invalid API key"
+        elif "404" in error_msg or "Not Found" in error_msg:
+            detail = f"Invalid endpoint: {base_url}"
+        elif "timeout" in error_msg.lower() or "timed out" in error_msg.lower():
+            detail = "Connection timed out"
+        else:
+            detail = error_msg
+        return {"success": False, "message": detail}
+
+
 if __name__ == "__main__":
 
     import uvicorn

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sys
 import yaml
 import glob
 from functools import reduce
@@ -20,6 +21,13 @@ from functools import reduce
 import cv2
 import numpy as np
 import math
+
+# 将 nvidia pip 包中的 CUDA/cuDNN DLL 目录提前加入 PATH，确保 Paddle 能加载
+_nvidia_pkg = os.path.join(sys.prefix, 'Lib', 'site-packages', 'nvidia')
+for _sub in ('cublas', 'cudnn', 'cuda_nvrtc'):
+    _bin = os.path.join(_nvidia_pkg, _sub, 'bin')
+    if os.path.isdir(_bin):
+        os.environ['PATH'] = _bin + os.pathsep + os.environ.get('PATH', '')
 
 import paddle
 from paddle.inference import Config
@@ -99,8 +107,6 @@ class Detector(object):
             output_dir='output',
             threshold=0.5, ):
         self.pred_config = self.set_config(model_dir)
-        # model_dir = os.path.normpath(model_dir)
-        model_dir = os.path.abspath("mot_model/output_inference/fairmot_hrnetv2_w18_dlafpn_30e_576x320")
         self.predictor, self.config = load_predictor(
             model_dir,
             run_mode=run_mode,
@@ -432,8 +438,8 @@ def load_predictor(model_dir,
     if device == 'GPU':
         # initial GPU memory(M), device ID
         config.enable_use_gpu(200, 0)
-        # optimize graph and fuse op
-        config.switch_ir_optim(True)
+        # 关闭 IR 优化以跳过 fused_conv2d_add_act（RTX 4060 + cuDNN 8.9 不兼容）
+        config.switch_ir_optim(False)
     elif device == 'XPU':
         if config.lite_engine_enabled():
             config.enable_lite_engine()

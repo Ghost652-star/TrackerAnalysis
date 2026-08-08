@@ -6,6 +6,11 @@ r"""
   2. 知识库检索（qwen-plus 生成检索词 + text-embedding-v3 向量搜索）：获取相关战术知识
   3. 最终报告生成（glm-5.2）：结合数值数据 + 视觉描述 + 战术知识，生成改进建议
 
+未配置阿里云 `ALIYUN_API_KEY` 时自动降级：
+  - 跳过视觉理解阶段
+  - 知识库走关键词匹配
+  - 报告生成回退到当前激活的 AI provider（`settings.get_active_provider()`）
+
 用法::
 
     from mot_model.api_using import get_placeholder_suggestions
@@ -18,16 +23,16 @@ import json
 from openai import OpenAI
 from config import settings
 from services.knowledge_retriever import retrieve_tactics
-from services.vision_analyzer import analyze_report_images
 
 
 def get_placeholder_suggestions(report_content, report_type, report_dir=None):
     """根据报告内容和报告类型生成占位符的改进建议，并返回占位符字典。
 
     多阶段管线：
-      1. qwen-vl-plus 看报告中的图片，输出视觉描述
-      2. 视觉描述 + 数值数据 → qwen-plus 生成检索词 → 向量搜索战术知识
-      3. 视觉描述 + 数值数据 + 战术知识 → glm-5.2 生成最终建议
+      1. qwen-vl-plus 看报告中的图片，输出视觉描述（仅在有阿里云 key 时）
+      2. 视觉描述 + 数值数据 → qwen-plus 生成检索词 → 向量/关键词搜索战术知识
+      3. 视觉描述 + 数值数据 + 战术知识 → 生成最终建议
+         （有阿里云 key 用 glm-5.2，否则回退当前激活 provider）
 
     Args:
         report_content: 已填充图片路径的 Markdown 报告内容
@@ -37,17 +42,18 @@ def get_placeholder_suggestions(report_content, report_type, report_dir=None):
     Returns:
         dict: 占位符名 → 建议文本
     """
-    # 阶段 1：视觉理解——让 qwen-vl-plus 看图片
-    print("[报告] 阶段1：视觉理解（qwen-vl-plus）...")
+    # 阶段 1：视觉理解——仅在有阿里云 key 时调用，避免无 key 时浪费网络请求
     visual_context = ""
-    try:
-        visual_context = analyze_report_images(report_content, report_dir)
-    except Exception as e:
-        print(f"[报告] 视觉分析失败，继续无视觉模式: {e}")
+    if settings.aliyun_enabled:
+        print("[报告] 阶段1：视觉理解（qwen-vl-plus）...")
+        try:
+            from services.vision_analyzer import analyze_report_images
+            visual_context = analyze_report_images(report_content, report_dir)
+        except Exception as e:
+            print(f"[报告] 视觉分析失败，继续无视觉模式: {e}")
 
     # 阶段 2：知识库检索——用视觉描述 + 数值数据生成检索词
     print("[报告] 阶段2：知识库检索...")
-    # 把视觉描述也作为检索的输入文本
     retrieval_input = report_content
     if visual_context:
         retrieval_input = visual_context + "\n\n" + report_content[:2000]
@@ -69,14 +75,28 @@ def get_placeholder_suggestions(report_content, report_type, report_dir=None):
     if tactics_context:
         system_prompt += "\n\n以下是相关战术参考知识，请在生成建议时结合这些战术原理进行分析：\n" + tactics_context
 
-    # 阶段 3：最终报告生成——glm-5.2
-    print("[报告] 阶段3：报告生成（glm-5.2）...")
-
-    # 使用阿里云 API + glm-5.2
-    client = OpenAI(
-        base_url=settings.ALIYUN_BASE_URL,
-        api_key=settings.ALIYUN_API_KEY,
-    )
+    # 阶段 3：最终报告生成
+    if settings.aliyun_enabled:
+        print(f"[报告] 阶段3：报告生成（{settings.ALIYUN_REPORT_MODEL}，阿里云）...")
+        client = OpenAI(
+            base_url=settings.ALIYUN_BASE_URL,
+            api_key=settings.ALIYUN_API_KEY,
+        )
+        model = settings.ALIYUN_REPORT_MODEL
+        max_tokens = 16384  # glm-5.2 有思考模式，需要预留充足的 token
+    else:
+        provider = settings.get_active_provider()
+        if not provider or not provider.get("api_key"):
+            raise RuntimeError(
+                f"AI provider '{settings._active_provider}' 未配置 API Key，请先在设置中配置。"
+            )
+        print(f"[报告] 阶段3：报告生成（{provider.get('model')}，provider={provider.get('name')}）...")
+        client = OpenAI(
+            base_url=provider["base_url"],
+            api_key=provider["api_key"],
+        )
+        model = provider["model"]
+        max_tokens = 8192
 
     # 构建用户消息：数值数据 + 视觉描述
     user_content = f"请根据以下{report_name}生成文档中占位符的内容，每个建议需要包括数值的分析以及表达的含义、表现的总结以及针对性的改进计划，以json格式输出完整内容（键为占位符的内容，值为回答的字符串）：\n{report_content}"
@@ -91,19 +111,19 @@ def get_placeholder_suggestions(report_content, report_type, report_dir=None):
         )
 
     completion = client.chat.completions.create(
-        model=settings.ALIYUN_REPORT_MODEL,
+        model=model,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        max_tokens=16384,  # glm-5.2 有思考模式，需要预留充足的 token
+        max_tokens=max_tokens,
         temperature=0.7,
     )
 
     choice = completion.choices[0]
     suggestions = choice.message.content or ""
 
-    # glm-5.2 思考模式：如果 content 为空，从 reasoning_content 中提取
+    # 思考模式：如果 content 为空，从 reasoning_content 中提取
     if not suggestions:
         rc = getattr(choice.message, "reasoning_content", "") or ""
         if rc:
@@ -114,7 +134,7 @@ def get_placeholder_suggestions(report_content, report_type, report_dir=None):
     suggestions = re.sub(r"^```(?:json)?\s*\n?", "", suggestions.strip())
     suggestions = re.sub(r"\n?```\s*$", "", suggestions.strip())
 
-    print(f"[报告] glm-5.2 返回 {len(suggestions)} 字, finish_reason={choice.finish_reason}")
+    print(f"[报告] 模型返回 {len(suggestions)} 字, finish_reason={choice.finish_reason}")
 
     # 初始化占位符字典
     placeholder_dict = {}

@@ -27,6 +27,9 @@
           @mousedown="startDrag(index, $event)"
         ></div>
       </div>
+      <svg class="foot-line" :viewBox="`0 0 100 100`" preserveAspectRatio="none">
+        <polygon :points="polygonPoints" />
+      </svg>
     </div>
 
     <div class="control-panel" v-if="videoUrl">
@@ -108,6 +111,10 @@
   const scale = ref(1);
 
   const currentFrame = computed(() => Math.round(currentTime.value * assumedFps.value));
+
+  const polygonPoints = computed(() =>
+    points.value.map((p) => `${p.x},${p.y}`).join(' ')
+  );
 
   const imageWrapperStyle = computed(() => ({
     position: 'relative',
@@ -389,6 +396,20 @@
   }
   .link.danger {
     color: #cf1322;
+  }
+  .foot-line {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .foot-line polygon {
+    fill: none;
+    stroke: #2196F3;
+    stroke-width: 0.3;
+    stroke-dasharray: 1 1;
   }
   .primary-btn {
     background: #1677ff;

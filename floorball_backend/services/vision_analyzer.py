@@ -302,9 +302,9 @@ def analyze_report_images(
                 desc = future.result()
                 if desc:
                     results[alt_text] = desc
-                    print(f"[视觉] ✓ {alt_text}: {desc[:60]}...")
+                    print(f"[视觉] [OK] {alt_text}: {desc[:60]}...")
             except Exception as e:
-                print(f"[视觉] ✗ {alt_text} 异常: {e}")
+                print(f"[视觉] [FAIL] {alt_text} 异常: {e}")
 
     if not results:
         return ""

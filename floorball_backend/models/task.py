@@ -2,6 +2,7 @@ from sqlalchemy import Column, Integer, String, Text
 from .base import Base
 
 class Task(Base):
+    """视频分析任务表 — 记录每次上传视频的分析状态和结果"""
     __tablename__ = "tasks"
 
     taskId = Column(String(100), primary_key=True)

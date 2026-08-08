@@ -75,6 +75,12 @@
 </template>
 
 <script lang="ts" setup>
+  /**
+   * Step3：人工校正步骤（可选）
+   * 1. 从 KMeans 聚类结果加载角色分组 → 支持手动调整角色（红队/蓝队/裁判/忽略）
+   * 2. 选择队伍后提交 → 触发 complete_annotation + need_association_database
+   * 3. 将 track_id 与球员数据库中的 player_id 匹配 → 完成球员身份关联
+   */
   import { defineProps, defineEmits, onMounted, h, ref } from 'vue';
   import { BasicColumn } from '@/components/Table';
   import { useMessage } from '@/hooks/web/useMessage';
@@ -86,6 +92,7 @@
   import { getResultUrlPath } from '@/utils/resultUrl';
 
   const { createMessage } = useMessage();
+  // track_id → 角色名称的映射（用于跨分组修改角色后维持一致性）
   const trackIdtoRoleDict = ref<Record<number, string>>({});
   const showRect = ref(true);
   const showPlayerTable = ref(false);
@@ -125,31 +132,38 @@
     step.value = 2;
   }
 
+  // 提交角色校正结果：先更新 ignore 项，再触发 complete_annotation 和 need_association_database
   async function completeRole() {
     console.log('step:', step.value);
     console.log('choosedTeam:', choosedTeam.value);
     if (step.value === 1) {
-      await updateIgnore();
-      start();
-      fetch(`/api/task/${props.taskId}/complete_annotation`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
+      try {
+        await updateIgnore();
+        start();
+        await fetch(`/api/task/${props.taskId}/complete_annotation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
 
-      const formData = new FormData();
-      formData.append('target_team', choosedTeam.value);
-      const response = await fetch(`/api/task/${props.taskId}/need_association_database`, {
-        method: 'POST', // 改为 POST 以支持 FormData
-        body: formData,
-      });
-      const data = await response.json();
-      console.log('Match Data: ', data);
-      transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
-        data.unassigned_roles,
-      );
-      showPlayerTable.value = true;
-      showRect.value = true;
-      loadingRef.value = false;
+        const formData = new FormData();
+        formData.append('target_team', choosedTeam.value);
+        const response = await fetch(`/api/task/${props.taskId}/need_association_database`, {
+          method: 'POST',
+          body: formData,
+        });
+        const data = await response.json();
+        console.log('Match Data: ', data);
+        transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
+          data.unassigned_roles,
+        );
+        showPlayerTable.value = true;
+        showRect.value = true;
+        loadingRef.value = false;
+      } catch (e) {
+        console.error('completeRole failed:', e);
+        createMessage.error('提交失败，请重试');
+        loadingRef.value = false;
+      }
     } else if (step.value === 2) {
       complete();
     }
@@ -236,21 +250,16 @@
 
   async function updateIgnore() {
     console.log('updateIgnore', transformedNeedAnnotationData.value);
-    // 遍历transformedNeedAnnotationData.value，找到name为Ignore的group, 并将其中的rectangles，使用updateAnnotation，为里面的每一个rect发送ingore请求
     const ignoreGroup = transformedNeedAnnotationData.value.find(
       (group) => group.name === 'Ignore',
     );
     if (!ignoreGroup) return;
-    console.log('ignoreGroup:', ignoreGroup);
-    ignoreGroup.rectangles.forEach((rect) => {
-      setTimeout(() => {
-        console.log('sleep 1s', rect);
-      }, 500);
-      updateAnnotation(rect.annoKey, 'ignore', -1, '');
-    });
+    for (const rect of ignoreGroup.rectangles) {
+      await updateAnnotation(rect.annoKey, 'ignore', -1, '');
+    }
   }
 
-  // 完成校正（包括anno和asso），进行下一步
+  // 完成校正：调用 complete_association 更新轨迹文件中的 track_id → player_id 映射
   async function complete() {
     await fetch(`/api/task/${props.taskId}/complete_association`, {
       method: 'POST',

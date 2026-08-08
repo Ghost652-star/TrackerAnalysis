@@ -26,6 +26,10 @@ export function initAppConfigStore() {
   const appStore = useAppStore();
   let projCfg = Persistent.getLocal<ProjectConfig>(PROJ_CFG_KEY);
   projCfg = deepMerge(projectSetting, projCfg || {});
+  // 强制覆盖 cached config 中的手风琴模式，允许多个菜单同时展开
+  if (projCfg.menuSetting) {
+    projCfg.menuSetting.accordion = false;
+  }
   const darkMode = appStore.getDarkMode;
   const {
     colorWeak,

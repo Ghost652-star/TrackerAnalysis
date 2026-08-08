@@ -8,8 +8,10 @@ from models.task import Task
 from models.base import SessionLocal
 
 class TaskManager:
+    """管理视频分析任务的生命周期：创建→进度更新→完成/失败。
+    同时维护内存中的状态缓存和 MySQL 中的持久化记录。"""
     def __init__(self):
-        self.tasks = defaultdict(dict)  # {task_id: {status, progress, current_frame, result_path}}
+        self.tasks = defaultdict(dict)
         reports_dir = settings.result_path("reports")
         if not os.path.isdir(reports_dir):
             return
@@ -24,8 +26,8 @@ class TaskManager:
 
         # 如果sql，不需要这个初始化
 
-    def create_task(self, task_id:str,video_path: str,margin:int,coordinates:str):
-        # sql操作
+    def create_task(self, task_id:str,video_path: str,margin:int,coordinates:str, contest_name: str = None):
+        """创建新任务：向数据库插入一条 Task 记录并在内存中注册"""
         db = SessionLocal()
 
         currentTime = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -36,7 +38,7 @@ class TaskManager:
                         status="pending",
                         progress=0,
                         currentFrame=0,
-                        contestName=task_id,
+                        contestName=contest_name or task_id,
                         taskTime=currentTime,
                         margin=margin,
                         coordinates=coordinates)
@@ -61,6 +63,7 @@ class TaskManager:
             db.close()
 
     def update_progress(self, task_id, current_frame, total_frames,status):
+        """更新任务处理进度（同步内存缓存和数据库）"""
         progress = (current_frame / total_frames) * 100
         self.tasks[task_id]["status"] = status
         self.tasks[task_id]["progress"] = round(progress, 2)
@@ -87,6 +90,7 @@ class TaskManager:
 
 
     def complete_task(self, task_id, result_path):
+        """标记任务为已完成，写入结果路径"""
         self.tasks[task_id]["status"] = "completed"
         self.tasks[task_id]["result_path"] = result_path
 
@@ -108,7 +112,7 @@ class TaskManager:
             db.close()
 
     def get_task(self, task_id):
-        # sql
+        """从数据库查询任务详情"""
         db = SessionLocal()
         try:
             task = db.query(Task).filter(Task.taskId == task_id).first()

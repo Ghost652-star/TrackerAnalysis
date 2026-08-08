@@ -56,6 +56,10 @@
 </template>
 
 <script setup>
+  /**
+   * choose：队伍角色分配组件
+   * 将跟踪目标分配到红队/蓝队，并支持守门员/裁判/球员三种角色
+   */
   import { ref, watch } from 'vue';
   import { Dropdown } from '@/components/Dropdown';
   import { useMessage } from '@/hooks/web/useMessage';
