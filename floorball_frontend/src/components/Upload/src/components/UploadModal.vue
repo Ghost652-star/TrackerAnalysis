@@ -70,6 +70,7 @@
         @update:border-width="handleUpdateBorderWidth"
         @update:points="handleUpdatePoints"
         @update:calibration="handleUpdateCalibration"
+        @update:exclusion-zones="handleUpdateExclusionZones"
       />
       <div class="calibration-quality">
         <a-button
@@ -125,6 +126,7 @@
     { x: 20, y: 80 },
   ]);
   const calibration = ref<{ keyframes: any[] }>({ keyframes: [] });
+  const exclusionZones = ref<any[][]>([]);
   const videoObjectUrl = ref('');
   const cameraProfiles = ref<any[]>([]);
   const selectedCameraId = ref<string | undefined>();
@@ -224,6 +226,10 @@
     }
   }
 
+  function handleUpdateExclusionZones(val: any[][]) {
+    exclusionZones.value = Array.isArray(val) ? val : [];
+  }
+
   async function checkCalibrationQuality() {
     try {
       const response = await fetch('/api/calibration/quality', {
@@ -311,6 +317,7 @@
       formData.append('video', item.file);
       formData.append('coordinates', JSON.stringify(calibration.value));
       formData.append('margin', String(Math.round(borderWidth.value)));
+      formData.append('exclusion_zones', JSON.stringify(exclusionZones.value));
       if (selectedCameraId.value) {
         formData.append('camera_id', selectedCameraId.value);
       }

@@ -34,10 +34,10 @@ from services.task_manager import task_manager
 
 
 
-def process_video(task_id, video_path, coordinates, margin, camera_id=None):
+def process_video(task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]"):
     """视频处理主流程：可选去畸变 → 边框 → 透视投影 → 裁剪 → FairMOT。"""
     try:
-        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin, camera_id)
+        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin, camera_id, exclusion_zones)
         video_process_tools.add_border_to_video()
         print("边框添加完毕")
         video_process_tools.process_video()
@@ -166,7 +166,7 @@ class ProcessVideoTools():
     4. tracing_model — 调用 FairMOT 多目标跟踪模型，生成轨迹数据
     5. generate_report / generate_report_db — 生成结构化分析报告
     """
-    def __init__(self, task_id, video_path, coordinates, margin, camera_id=None):
+    def __init__(self, task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]"):
         self.pixmap = None
         self.place_frame = []
         self.count = 0
@@ -179,6 +179,7 @@ class ProcessVideoTools():
         self.camera_profile = None
         self.undistort_map1 = None
         self.undistort_map2 = None
+        self.exclusion_zones = self._parse_exclusion_zones(exclusion_zones)
         self.keyframes = []
         if coordinates != '':
             self.keyframes = parse_calibration(coordinates)
@@ -212,6 +213,25 @@ class ProcessVideoTools():
             os.makedirs(self.imgs_storage_path)
 
         self.max_video_frames = settings.MAX_VIDEO_FRAMES
+
+    @staticmethod
+    def _parse_exclusion_zones(raw_zones):
+        """读取上传的场外屏蔽多边形，坐标位于加边框后的原始视频画面。"""
+        try:
+            zones = json.loads(raw_zones) if isinstance(raw_zones, str) else raw_zones
+        except json.JSONDecodeError as exc:
+            raise ValueError("场外屏蔽区格式无效") from exc
+        if not isinstance(zones, list):
+            raise ValueError("场外屏蔽区必须是多边形列表")
+        parsed = []
+        for zone in zones:
+            if not isinstance(zone, list) or len(zone) < 3:
+                raise ValueError("每个场外屏蔽区至少需要三个点")
+            parsed.append(np.asarray([[float(point["x"]), float(point["y"])] for point in zone], dtype=np.float32))
+        return parsed
+
+    def is_in_exclusion_zone(self, x, y):
+        return any(cv2.pointPolygonTest(zone, (float(x), float(y)), False) >= 0 for zone in self.exclusion_zones)
 
     '''
     截取原视频，逐帧添加边框后保存为新的视频
@@ -366,6 +386,17 @@ class ProcessVideoTools():
                 {**keyframe, "points": undistort_points(keyframe["points"], self.camera_profile, self.margin)}
                 for keyframe in self.keyframes
             ]
+            self.exclusion_zones = [
+                np.asarray(
+                    [[point["x"], point["y"]] for point in undistort_points(
+                        [{"x": point[0], "y": point[1]} for point in zone],
+                        self.camera_profile,
+                        self.margin,
+                    )],
+                    dtype=np.float32,
+                )
+                for zone in self.exclusion_zones
+            ]
         frame_height = raw_height + 2 * self.margin
         frame_width = raw_width + 2 * self.margin
         self.video_width = frame_width
@@ -474,9 +505,12 @@ class ProcessVideoTools():
                     y1 = float(split_line[3])
                     x2 = float(split_line[2]) + float(split_line[4])
                     y2 = float(split_line[3]) + float(split_line[5])
+                    # 框底中心是当前 MVP 最可靠的地面落点；先在原始画面中
+                    # 应用人工场外屏蔽区，再投影到 28×15 米球场。
                     x = (x1 + x2) * 0.5
-                    k = 0.30
-                    y = k * y1 + (1 - k) * y2
+                    y = y2
+                    if self.is_in_exclusion_zone(x, y):
+                        continue
                     original_point = np.array([x, y, 1.0])
                     frame_id = max(0, int(float(split_line[0])) - 1)
                     wrap_matrix = get_matrix(

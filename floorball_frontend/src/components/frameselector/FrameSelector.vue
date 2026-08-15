@@ -1,6 +1,6 @@
 <template>
   <div class="frame-selector">
-    <div class="image-container" :style="imageWrapperStyle">
+    <div class="image-container" :style="imageWrapperStyle" @click="addExclusionPoint">
       <video
         v-if="videoUrl"
         ref="videoEl"
@@ -18,7 +18,7 @@
           :key="index"
           class="control-point"
           :style="pointStyle(point)"
-          @mousedown="startDrag(index, $event)"
+          @mousedown.stop="startDrag(index, $event)"
         ></div>
         <span
           v-for="point in points"
@@ -31,6 +31,17 @@
       </div>
       <svg class="foot-line" :viewBox="`0 0 100 100`" preserveAspectRatio="none">
         <polygon :points="polygonPoints" />
+        <polygon
+          v-for="(zone, index) in exclusionZones"
+          :key="`exclusion-${index}`"
+          class="exclusion-polygon"
+          :points="exclusionPolygonPoints(zone)"
+        />
+        <polyline
+          v-if="draftExclusionZone.length"
+          class="exclusion-draft"
+          :points="exclusionPolygonPoints(draftExclusionZone)"
+        />
       </svg>
     </div>
 
@@ -90,13 +101,51 @@
       </div>
       <p class="hint">四个场地角点必须保留；不清楚或被遮挡的可选点请取消，避免错误点影响标定。</p>
     </div>
+    <div class="control-panel exclusion-panel">
+      <label>场外屏蔽区</label>
+      <div class="btn-row">
+        <button
+          type="button"
+          class="secondary-btn"
+          :disabled="isDrawingExclusionZone"
+          @click="startExclusionZone"
+          >新增屏蔽区</button
+        >
+        <button
+          v-if="isDrawingExclusionZone"
+          type="button"
+          class="primary-btn"
+          @click="finishExclusionZone"
+          >完成当前区域（至少 3 点）</button
+        >
+      </div>
+      <p v-if="isDrawingExclusionZone" class="hint warn"
+        >请在画面内依次点击区域边界；完成后点击“完成当前区域”。</p
+      >
+      <ul v-if="exclusionZones.length" class="kf-list">
+        <li v-for="(zone, index) in exclusionZones" :key="`zone-${index}`">
+          <span>屏蔽区 {{ index + 1 }}（{{ zone.length }} 点）</span>
+          <button type="button" class="link danger" @click="removeExclusionZone(index)"
+            >删除</button
+          >
+        </li>
+      </ul>
+      <p v-else class="hint"
+        >例如圈出替补席、记录台、篮架立柱或摄影区。屏蔽区内的人不会进入追踪数据。</p
+      >
+    </div>
   </div>
 </template>
 
 <script setup>
   import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 
-  const emit = defineEmits(['update:borderWidth', 'update:points', 'update:calibration']);
+  const emit = defineEmits([
+    'update:borderWidth',
+    'update:points',
+    'update:calibration',
+    'update:exclusion-zones',
+  ]);
   const cornerIds = ['top_left', 'top_right', 'bottom_right', 'bottom_left'];
 
   const props = defineProps({
@@ -170,6 +219,9 @@
     },
   ];
   const points = ref(createDefaultPoints());
+  const exclusionZones = ref([]);
+  const draftExclusionZone = ref([]);
+  const isDrawingExclusionZone = ref(false);
   const activePointIds = ref(createDefaultPoints().map((point) => point.id));
   const isDragging = ref(false);
   const dragIndex = ref(-1);
@@ -224,6 +276,53 @@
     left: `${point.x}%`,
     top: `${point.y}%`,
   });
+
+  const exclusionPolygonPoints = (zone) => zone.map((point) => `${point.x},${point.y}`).join(' ');
+
+  const emitExclusionZones = () => {
+    const w = imageWidth.value;
+    const h = imageHeight.value;
+    if (!w || !h) return;
+    emit(
+      'update:exclusion-zones',
+      exclusionZones.value.map((zone) =>
+        zone.map((point) => ({
+          x: Math.round((point.x / 100) * w + borderWidth.value),
+          y: Math.round((point.y / 100) * h + borderWidth.value),
+        })),
+      ),
+    );
+  };
+
+  const startExclusionZone = () => {
+    draftExclusionZone.value = [];
+    isDrawingExclusionZone.value = true;
+  };
+
+  const addExclusionPoint = (event) => {
+    if (!isDrawingExclusionZone.value) return;
+    const wrapper = document.querySelector('.frame-selector .image-container');
+    if (!wrapper) return;
+    const rect = wrapper.getBoundingClientRect();
+    draftExclusionZone.value.push({
+      x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)),
+      y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100)),
+    });
+  };
+
+  const finishExclusionZone = () => {
+    if (draftExclusionZone.value.length >= 3) {
+      exclusionZones.value.push(draftExclusionZone.value);
+      emitExclusionZones();
+    }
+    draftExclusionZone.value = [];
+    isDrawingExclusionZone.value = false;
+  };
+
+  const removeExclusionZone = (index) => {
+    exclusionZones.value.splice(index, 1);
+    emitExclusionZones();
+  };
 
   const updateScale = (el) => {
     if (!el?.parentElement) return;
@@ -378,6 +477,7 @@
     const x = ((event.clientX - rect.left - offsetX.value) / rect.width) * 100;
     const y = ((event.clientY - rect.top - offsetY.value) / rect.height) * 100;
     points.value[dragIndex.value] = {
+      ...points.value[dragIndex.value],
       x: Math.max(0, Math.min(100, x)),
       y: Math.max(0, Math.min(100, y)),
     };
@@ -415,6 +515,9 @@
     () => {
       keyframes.value = [];
       points.value = createDefaultPoints();
+      exclusionZones.value = [];
+      draftExclusionZone.value = [];
+      isDrawingExclusionZone.value = false;
       activePointIds.value = createDefaultPoints().map((point) => point.id);
       currentTime.value = 0;
       emitCalibration();
@@ -511,6 +614,17 @@
     fill: none;
     stroke: #2196f3;
     stroke-width: 0.3;
+    stroke-dasharray: 1 1;
+  }
+  .foot-line .exclusion-polygon {
+    fill: rgb(220 38 38 / 25%);
+    stroke: #dc2626;
+    stroke-width: 0.4;
+  }
+  .foot-line .exclusion-draft {
+    fill: none;
+    stroke: #dc2626;
+    stroke-width: 0.4;
     stroke-dasharray: 1 1;
   }
   .primary-btn {

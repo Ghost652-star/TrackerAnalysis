@@ -85,6 +85,7 @@ async def upload_video(
         margin: int = Form(...),         # 场地外扩边框宽度（像素）
         coordinates: str = Form(...),    # 场地四个角点/关键帧 JSON
         camera_id: Optional[str] = Form(None),  # 可选：固定机位棋盘格标定配置
+        exclusion_zones: str = Form("[]"),  # 原始画面中的场外屏蔽多边形
 ):
 
     # 生成唯一任务ID
@@ -116,6 +117,7 @@ async def upload_video(
         coordinates,  # 需转换为实际坐标格式（如JSON解析）
         margin,
         camera_id,
+        exclusion_zones,
     )
 
 
