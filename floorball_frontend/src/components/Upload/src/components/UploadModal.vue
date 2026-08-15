@@ -46,6 +46,23 @@
       :openDrag="fileListOpenDrag"
       :dragOptions="fileListDragOptions"
     />
+    <div v-if="fileListRef && fileListRef.length > 0" class="camera-profile-picker">
+      <label>镜头标定配置（可选）</label>
+      <a-select
+        v-model:value="selectedCameraId"
+        allow-clear
+        placeholder="未标定时保持原始画面；固定机位可选择已生成的配置"
+      >
+        <a-select-option
+          v-for="profile in cameraProfiles"
+          :key="profile.camera_id"
+          :value="profile.camera_id"
+        >
+          {{ profile.camera_id }}（{{ profile.image_size?.[0] }}×{{ profile.image_size?.[1] }}，误差
+          {{ Number(profile.rms_error_px || 0).toFixed(2) }}px）
+        </a-select-option>
+      </a-select>
+    </div>
     <div v-if="fileListRef && fileListRef.length > 0">
       <FrameSelector
         :thumbUrl="fileListRef[0]['thumbUrl']"
@@ -58,7 +75,7 @@
   </BasicModal>
 </template>
 <script lang="ts" setup>
-  import { ref, toRefs, unref, computed, PropType, onBeforeUnmount } from 'vue';
+  import { ref, toRefs, unref, computed, PropType, onBeforeUnmount, onMounted } from 'vue';
   import { Upload, Alert } from 'ant-design-vue';
   import { BasicModal, useModalInner } from '@/components/Modal';
   // hooks
@@ -88,6 +105,20 @@
   ]);
   const calibration = ref<{ keyframes: any[] }>({ keyframes: [] });
   const videoObjectUrl = ref('');
+  const cameraProfiles = ref<any[]>([]);
+  const selectedCameraId = ref<string | undefined>();
+
+  onMounted(async () => {
+    try {
+      const response = await fetch('/api/camera-profiles');
+      if (!response.ok) return;
+      const data = await response.json();
+      cameraProfiles.value = Array.isArray(data.profiles) ? data.profiles : [];
+    } catch {
+      // 后端尚未升级或暂时不可用时，上传功能仍应保持可用。
+      cameraProfiles.value = [];
+    }
+  });
 
   function revokeVideoUrl() {
     if (videoObjectUrl.value) {
@@ -232,7 +263,9 @@
   async function uploadApiByItem(item: FileItem) {
     try {
       if (!calibration.value.keyframes?.length) {
-        createMessage.warning('请先在时间轴上保存至少 1 个关键帧（拖动四角后点「保存当前关键帧」）');
+        createMessage.warning(
+          '请先在时间轴上保存至少 1 个关键帧（拖动四角后点「保存当前关键帧」）',
+        );
         return { success: false, error: new Error('no keyframes') };
       }
       item.status = UploadResultStatus.UPLOADING;
@@ -240,6 +273,9 @@
       formData.append('video', item.file);
       formData.append('coordinates', JSON.stringify(calibration.value));
       formData.append('margin', String(Math.round(borderWidth.value)));
+      if (selectedCameraId.value) {
+        formData.append('camera_id', selectedCameraId.value);
+      }
       const ret = await fetch('/api/upload', {
         method: 'POST',
         body: formData,
@@ -352,6 +388,16 @@
         flex: 1;
         margin-left: 8px;
         text-align: right;
+      }
+    }
+
+    .camera-profile-picker {
+      display: grid;
+      gap: 4px;
+      margin: 12px 0 8px;
+
+      label {
+        color: rgb(0 0 0 / 85%);
       }
     }
   }

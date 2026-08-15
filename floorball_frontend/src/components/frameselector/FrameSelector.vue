@@ -11,13 +11,7 @@
         muted
         playsinline
       ></video>
-      <img
-        v-else
-        :src="thumbUrl"
-        class="image"
-        @load="onImageLoad"
-        ref="image"
-      />
+      <img v-else :src="thumbUrl" class="image" @load="onImageLoad" ref="image" />
       <div class="annotation-box" :style="annotationBoxStyle">
         <div
           v-for="(point, index) in points"
@@ -26,6 +20,14 @@
           :style="pointStyle(point)"
           @mousedown="startDrag(index, $event)"
         ></div>
+        <span
+          v-for="point in points"
+          :key="`${point.id}-label`"
+          class="point-label"
+          :style="pointLabelStyle(point)"
+        >
+          {{ point.label }}
+        </span>
       </div>
       <svg class="foot-line" :viewBox="`0 0 100 100`" preserveAspectRatio="none">
         <polygon :points="polygonPoints" />
@@ -53,7 +55,10 @@
           加载最近关键帧角点
         </button>
       </div>
-      <p class="hint">镜头明显移动时，请再保存一次关键帧。标几次由你决定（至少 1 次）。</p>
+      <p class="hint"
+        >拖动 7 个球场线交点到对应位置；镜头移动时请再保存一组关键帧。至少保留 4 个角点，建议全部 7
+        点。</p
+      >
       <ul class="kf-list" v-if="keyframes.length">
         <li v-for="kf in keyframes" :key="kf.frame">
           <button type="button" class="link" @click="jumpToKeyframe(kf)">
@@ -98,12 +103,16 @@
   const assumedFps = ref(30);
   const keyframes = ref([]);
 
-  const points = ref([
-    { x: 20, y: 20 },
-    { x: 80, y: 20 },
-    { x: 80, y: 80 },
-    { x: 20, y: 80 },
-  ]);
+  const createDefaultPoints = () => [
+    { id: 'top_left', label: '左上角', court_x: 0, court_y: 0, x: 20, y: 20 },
+    { id: 'top_right', label: '右上角', court_x: 1, court_y: 0, x: 80, y: 20 },
+    { id: 'bottom_right', label: '右下角', court_x: 1, court_y: 1, x: 80, y: 80 },
+    { id: 'bottom_left', label: '左下角', court_x: 0, court_y: 1, x: 20, y: 80 },
+    { id: 'top_mid', label: '上边中点', court_x: 0.5, court_y: 0, x: 50, y: 20 },
+    { id: 'bottom_mid', label: '下边中点', court_x: 0.5, court_y: 1, x: 50, y: 80 },
+    { id: 'center', label: '中心点', court_x: 0.5, court_y: 0.5, x: 50, y: 50 },
+  ];
+  const points = ref(createDefaultPoints());
   const isDragging = ref(false);
   const dragIndex = ref(-1);
   const offsetX = ref(0);
@@ -113,7 +122,11 @@
   const currentFrame = computed(() => Math.round(currentTime.value * assumedFps.value));
 
   const polygonPoints = computed(() =>
-    points.value.map((p) => `${p.x},${p.y}`).join(' ')
+    ['top_left', 'top_right', 'bottom_right', 'bottom_left']
+      .map((id) => points.value.find((point) => point.id === id))
+      .filter(Boolean)
+      .map((point) => `${point.x},${point.y}`)
+      .join(' '),
   );
 
   const imageWrapperStyle = computed(() => ({
@@ -147,6 +160,11 @@
     borderRadius: '50%',
     transform: 'translate(-50%, -50%)',
     cursor: 'pointer',
+  });
+
+  const pointLabelStyle = (point) => ({
+    left: `${point.x}%`,
+    top: `${point.y}%`,
   });
 
   const updateScale = (el) => {
@@ -197,8 +215,11 @@
     const h = imageHeight.value;
     if (!w || !h) return [];
     return points.value.map((point) => ({
-      x: Math.round((point.x / 100) * (w + 2 * borderWidth.value)),
-      y: Math.round((point.y / 100) * (h + 2 * borderWidth.value)),
+      // 标点位于原始画面；处理端会先添加边框，因此明确加上边框偏移。
+      // 旧逻辑按“含边框尺寸”缩放，会让四个场地角点发生比例偏移。
+      ...point,
+      x: Math.round((point.x / 100) * w + borderWidth.value),
+      y: Math.round((point.y / 100) * h + borderWidth.value),
     }));
   };
 
@@ -220,7 +241,7 @@
 
   const saveKeyframe = () => {
     const pts = getActualCoordinates();
-    if (pts.length !== 4) return;
+    if (pts.length < 4) return;
     const time = videoEl.value ? videoEl.value.currentTime : currentTime.value;
     const frame = Math.round(time * assumedFps.value);
     const existing = keyframes.value.findIndex((k) => k.frame === frame);
@@ -245,12 +266,13 @@
       videoEl.value.currentTime = kf.time;
     }
     // restore percentage points approximately from pixel coords for editing
-    const w = imageWidth.value + 2 * borderWidth.value;
-    const h = imageHeight.value + 2 * borderWidth.value;
-    if (w > 0 && h > 0 && kf.points?.length === 4) {
+    const w = imageWidth.value;
+    const h = imageHeight.value;
+    if (w > 0 && h > 0 && kf.points?.length >= 4) {
       points.value = kf.points.map((p) => ({
-        x: (p.x / w) * 100,
-        y: (p.y / h) * 100,
+        ...p,
+        x: ((p.x - borderWidth.value) / w) * 100,
+        y: ((p.y - borderWidth.value) / h) * 100,
       }));
     }
   };
@@ -325,12 +347,7 @@
     () => props.videoUrl || props.thumbUrl,
     () => {
       keyframes.value = [];
-      points.value = [
-        { x: 20, y: 20 },
-        { x: 80, y: 20 },
-        { x: 80, y: 80 },
-        { x: 20, y: 80 },
-      ];
+      points.value = createDefaultPoints();
       currentTime.value = 0;
       emitCalibration();
     },
@@ -359,6 +376,15 @@
   }
   .control-panel {
     margin-top: 12px;
+  }
+  .point-label {
+    position: absolute;
+    margin: 12px 0 0 12px;
+    color: #075985;
+    font-size: 11px;
+    font-weight: 600;
+    pointer-events: none;
+    white-space: nowrap;
   }
   .time-row,
   .btn-row {
@@ -407,7 +433,7 @@
   }
   .foot-line polygon {
     fill: none;
-    stroke: #2196F3;
+    stroke: #2196f3;
     stroke-width: 0.3;
     stroke-dasharray: 1 1;
   }

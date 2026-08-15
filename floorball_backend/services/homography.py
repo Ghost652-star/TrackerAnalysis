@@ -1,192 +1,92 @@
-"""Keyframe court calibration and per-frame homography."""
+"""多点、多关键帧的篮球场单应性标定。"""
 from __future__ import annotations
-
 import json
-from typing import Any, Dict, List, Sequence, Tuple, Union
-
+from typing import Any, Dict, List, Sequence, Union
 import cv2
 import numpy as np
 
-Point = Tuple[float, float]
-Keyframe = Dict[str, Any]  # {"frame": int, "points": List[Point]}
+Keyframe = Dict[str, Any]
+CORNER_IDS = ("top_left", "top_right", "bottom_right", "bottom_left")
 
-
-def court_axis_bounds(coordinates: Union[str, dict, list]):
-    """
-    Return (x_max, x_min, y_max, y_min) in pixel space from calibration JSON.
-
-    Supports:
-      - legacy: [{x,y} x4]
-      - keyframes: {"keyframes":[{"frame", "points":[...]}, ...]}
-    For multiple keyframes, uses the union of all corner points (safer under panning).
-    """
-    data = json.loads(coordinates) if isinstance(coordinates, str) else coordinates
-    points = []
-    if isinstance(data, dict) and "keyframes" in data:
-        for kf in data.get("keyframes") or []:
-            pts = kf.get("points") or []
-            points.extend(pts)
-    elif isinstance(data, list):
-        points = data
-    else:
-        raise ValueError(f"unsupported coordinates format: {type(data)}")
-
+def _normalize_points(points: Sequence[Any]) -> list[dict]:
+    """标准化标点；旧四角数据仍可使用，新数据要求每点含球场归一化坐标。"""
     if len(points) < 4:
-        raise ValueError("calibration needs at least 4 points")
-
-    xs, ys = [], []
-    for p in points:
-        if isinstance(p, dict):
-            xs.append(float(p["x"]))
-            ys.append(float(p["y"]))
+        raise ValueError("每个关键帧至少需要 4 个场地对应点")
+    result = []
+    for index, point in enumerate(points):
+        if not isinstance(point, dict) or "x" not in point or "y" not in point:
+            raise ValueError("标定点必须是包含 x、y 的对象")
+        item = {"x": float(point["x"]), "y": float(point["y"])}
+        if "court_x" not in point or "court_y" not in point:
+            if len(points) != 4:
+                raise ValueError("多点标定的每个点都必须包含 court_x 和 court_y")
+            cx, cy = ((0, 0), (1, 0), (1, 1), (0, 1))[index]
+            item.update({"id": CORNER_IDS[index], "court_x": cx, "court_y": cy})
         else:
-            xs.append(float(p[0]))
-            ys.append(float(p[1]))
-    return max(xs), min(xs), max(ys), min(ys)
-
+            item.update({"id": str(point.get("id", f"point_{index}")), "court_x": float(point["court_x"]), "court_y": float(point["court_y"])})
+        result.append(item)
+    ids = [point["id"] for point in result]
+    if len(set(ids)) != len(ids) or not all(corner in ids for corner in CORNER_IDS):
+        raise ValueError("每个关键帧必须包含且只包含一次四个场地角点")
+    return result
 
 def parse_calibration(coordinates: str) -> List[Keyframe]:
-    """
-    Parse upload coordinates into sorted keyframes.
-
-    Accepts:
-      - legacy: [{"x":..,"y":..}, x4]
-      - new: {"keyframes":[{"frame":0,"points":[...]}, ...]}
-    """
-    if not coordinates or not str(coordinates).strip():
-        raise ValueError("coordinates is empty")
-
+    if not coordinates or not str(coordinates).strip(): raise ValueError("coordinates is empty")
     data = json.loads(coordinates)
+    raw = data.get("keyframes") if isinstance(data, dict) else [{"frame": 0, "points": data}]
+    if not isinstance(raw, list) or not raw: raise ValueError("keyframes must be a non-empty list")
+    keyframes, seen, expected_ids = [], set(), None
+    for item in raw:
+        frame = int(item.get("frame", 0))
+        if frame in seen: raise ValueError(f"duplicate keyframe frame={frame}")
+        seen.add(frame); points = _normalize_points(item["points"]); ids = [point["id"] for point in points]
+        if expected_ids is None: expected_ids = ids
+        elif ids != expected_ids: raise ValueError("所有关键帧必须使用相同点位及顺序")
+        keyframe = {"frame": frame, "points": points}
+        if item.get("time") is not None: keyframe["time"] = float(item["time"])
+        keyframes.append(keyframe)
+    return sorted(keyframes, key=lambda keyframe: keyframe["frame"])
 
-    if isinstance(data, dict) and "keyframes" in data:
-        raw = data["keyframes"]
-        if not isinstance(raw, list) or len(raw) < 1:
-            raise ValueError("keyframes must be a non-empty list")
-        keyframes: List[Keyframe] = []
-        seen = set()
-        for item in raw:
-            if "time" in item and item["time"] is not None and "frame" not in item:
-                # temporary; remapped with real fps in video_processor
-                frame = int(round(float(item["time"]) * 30))
-            else:
-                frame = int(item.get("frame", 0))
-            if frame in seen:
-                raise ValueError(f"duplicate keyframe frame={frame}")
-            seen.add(frame)
-            points = _normalize_points(item["points"])
-            kf: Keyframe = {"frame": frame, "points": points}
-            if "time" in item and item["time"] is not None:
-                kf["time"] = float(item["time"])
-            keyframes.append(kf)
-        keyframes.sort(key=lambda k: k["frame"])
-        return keyframes
+def court_axis_bounds(coordinates: Union[str, dict, list]):
+    data = json.loads(coordinates) if isinstance(coordinates, str) else coordinates
+    frames = data.get("keyframes", []) if isinstance(data, dict) else [{"points": data}]
+    points = [point for frame in frames for point in frame.get("points", [])]
+    if len(points) < 4: raise ValueError("calibration needs at least 4 points")
+    return max(float(p["x"]) for p in points), min(float(p["x"]) for p in points), max(float(p["y"]) for p in points), min(float(p["y"]) for p in points)
 
-    if isinstance(data, list) and len(data) == 4:
-        return [{"frame": 0, "points": _normalize_points(data)}]
+def _lerp_points(a: list[dict], b: list[dict], t: float) -> list[dict]:
+    t = float(np.clip(t, 0, 1))
+    return [{**left, "x": (1-t)*left["x"] + t*right["x"], "y": (1-t)*left["y"] + t*right["y"]} for left, right in zip(a, b)]
 
-    raise ValueError(
-        "coordinates must be a 4-point list or {\"keyframes\":[{frame,points},...]}"
-    )
-
-
-def _normalize_points(points: Sequence[Any]) -> List[Point]:
-    if len(points) != 4:
-        raise ValueError("each keyframe must have exactly 4 points")
-    out: List[Point] = []
-    for p in points:
-        if isinstance(p, dict):
-            out.append((float(p["x"]), float(p["y"])))
-        elif isinstance(p, (list, tuple)) and len(p) >= 2:
-            out.append((float(p[0]), float(p[1])))
-        else:
-            raise ValueError(f"invalid point: {p}")
-    return out
-
-
-def _ordered_src_points(points: Sequence[Point]) -> np.ndarray:
-    """
-    Match video_processor.process_video convention:
-    swap last two points before getPerspectiveTransform.
-    Input order expected: TL, TR, BR, BL (as UI provides).
-    """
-    pts = [list(p) for p in points]
-    pts[2], pts[3] = pts[3], pts[2]
-    return np.array(pts, dtype=np.float32)
-
-
-def matrix_from_points(
-    points: Sequence[Point], dst_w: float, dst_h: float
-) -> np.ndarray:
-    src = _ordered_src_points(points)
-    dst = np.array(
-        [[0, 0], [dst_w, 0], [0, dst_h], [dst_w, dst_h]],
-        dtype=np.float32,
-    )
-    return cv2.getPerspectiveTransform(src, dst)
-
-
-def _lerp_points(a: Sequence[Point], b: Sequence[Point], t: float) -> List[Point]:
-    t = float(np.clip(t, 0.0, 1.0))
-    return [
-        ((1 - t) * a[i][0] + t * b[i][0], (1 - t) * a[i][1] + t * b[i][1])
-        for i in range(4)
-    ]
-
-
-def interpolate_points(keyframes: Sequence[Keyframe], frame_id: int) -> List[Point]:
-    """Corner points for frame_id via linear interpolation between bracketing keyframes."""
-    if not keyframes:
-        raise ValueError("keyframes is empty")
-
-    frame_id = int(frame_id)
-    if frame_id <= keyframes[0]["frame"]:
-        return list(keyframes[0]["points"])
-    if frame_id >= keyframes[-1]["frame"]:
-        return list(keyframes[-1]["points"])
-
-    for i in range(len(keyframes) - 1):
-        f0 = keyframes[i]["frame"]
-        f1 = keyframes[i + 1]["frame"]
-        if f0 <= frame_id <= f1:
-            if f1 == f0:
-                return list(keyframes[i]["points"])
-            t = (frame_id - f0) / (f1 - f0)
-            return _lerp_points(keyframes[i]["points"], keyframes[i + 1]["points"], t)
-
+def interpolate_points(keyframes: Sequence[Keyframe], frame_id: int) -> list[dict]:
+    if frame_id <= keyframes[0]["frame"]: return list(keyframes[0]["points"])
+    if frame_id >= keyframes[-1]["frame"]: return list(keyframes[-1]["points"])
+    for left, right in zip(keyframes, keyframes[1:]):
+        if left["frame"] <= frame_id <= right["frame"]:
+            return _lerp_points(left["points"], right["points"], (frame_id-left["frame"])/(right["frame"]-left["frame"]))
     return list(keyframes[-1]["points"])
 
+def nearest_keyframe_points(keyframes: Sequence[Keyframe], frame_id: int) -> list[tuple[float, float]]:
+    best = min(keyframes, key=lambda keyframe: abs(keyframe["frame"] - frame_id))
+    by_id = {point["id"]: point for point in best["points"]}
+    return [(by_id[point_id]["x"], by_id[point_id]["y"]) for point_id in CORNER_IDS]
 
-def nearest_keyframe_points(keyframes: Sequence[Keyframe], frame_id: int) -> List[Point]:
-    """MVP crop: use points from the temporally nearest keyframe."""
-    if not keyframes:
-        raise ValueError("keyframes is empty")
-    frame_id = int(frame_id)
-    best = min(keyframes, key=lambda k: abs(k["frame"] - frame_id))
-    return list(best["points"])
+def matrix_from_points(points: Sequence[dict], dst_w: float, dst_h: float) -> np.ndarray:
+    src = np.asarray([[point["x"], point["y"]] for point in points], dtype=np.float32)
+    dst = np.asarray([[point["court_x"] * dst_w, point["court_y"] * dst_h] for point in points], dtype=np.float32)
+    if len(points) == 4: return cv2.getPerspectiveTransform(src, dst)
+    matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+    if matrix is None or int(mask.sum()) < 4: raise ValueError("多点单应性估计失败，请检查各点是否对应同一条球场线")
+    return matrix
 
-
-def get_matrix(
-    keyframes: Sequence[Keyframe],
-    frame_id: int,
-    dst_w: float,
-    dst_h: float,
-) -> np.ndarray:
-    points = interpolate_points(keyframes, frame_id)
-    return matrix_from_points(points, dst_w, dst_h)
-
+def get_matrix(keyframes: Sequence[Keyframe], frame_id: int, dst_w: float, dst_h: float) -> np.ndarray:
+    return matrix_from_points(interpolate_points(keyframes, int(frame_id)), dst_w, dst_h)
 
 def remap_keyframe_times(keyframes: List[Keyframe], fps: float) -> List[Keyframe]:
-    """If keyframes carry time (seconds), recompute frame indices with real FPS."""
-    if not keyframes or fps <= 0:
-        return keyframes
-    remapped: List[Keyframe] = []
-    for kf in keyframes:
-        new_kf = dict(kf)
-        if "time" in kf and kf["time"] is not None:
-            new_kf["frame"] = int(round(float(kf["time"]) * float(fps)))
-        remapped.append(new_kf)
-    remapped.sort(key=lambda k: k["frame"])
-    by_frame: Dict[int, Keyframe] = {}
-    for kf in remapped:
-        by_frame[int(kf["frame"])] = kf
-    return [by_frame[f] for f in sorted(by_frame.keys())]
+    remapped = []
+    for keyframe in keyframes:
+        item = dict(keyframe)
+        if fps > 0 and item.get("time") is not None: item["frame"] = int(round(float(item["time"]) * fps))
+        remapped.append(item)
+    by_frame = {int(item["frame"]): item for item in remapped}
+    return [by_frame[frame] for frame in sorted(by_frame)]

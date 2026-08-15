@@ -16,6 +16,7 @@ class Settings:
     # 统一使用 floorball_backend 下的绝对路径
     UPLOAD_DIR = os.path.join(current_dir, "uploads")  # 上传视频存放目录
     RESULT_DIR = os.path.join(current_dir, "results")  # 分析结果（数据、图片、视频、报告）存放目录
+    CAMERA_PROFILE_DIR = os.path.join(current_dir, "camera_profiles")  # 相机内参/畸变配置
 
     ALLOWED_VIDEO_TYPES = ["video/mp4", "video/avi"]
 
@@ -220,6 +221,7 @@ class Settings:
     def ensure_dirs(self) -> None:
         os.makedirs(self.UPLOAD_DIR, exist_ok=True)
         os.makedirs(self.RESULT_DIR, exist_ok=True)
+        os.makedirs(self.CAMERA_PROFILE_DIR, exist_ok=True)
 
 
 settings = Settings()

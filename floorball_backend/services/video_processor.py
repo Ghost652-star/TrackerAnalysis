@@ -28,15 +28,16 @@ from services.homography import (
     parse_calibration,
     remap_keyframe_times,
 )
+from services.camera_profile import load_camera_profile, make_undistort_maps, undistort_points
 from services.task_manager import task_manager
 
 
 
 
-def process_video(task_id, video_path, coordinates, margin):
-    """视频处理主流程（按顺序执行）：添加边框 → 透视变换 → 裁剪 → FairMOT 模型推理"""
+def process_video(task_id, video_path, coordinates, margin, camera_id=None):
+    """视频处理主流程：可选去畸变 → 边框 → 透视投影 → 裁剪 → FairMOT。"""
     try:
-        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin)
+        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin, camera_id)
         video_process_tools.add_border_to_video()
         print("边框添加完毕")
         video_process_tools.process_video()
@@ -165,7 +166,7 @@ class ProcessVideoTools():
     4. tracing_model — 调用 FairMOT 多目标跟踪模型，生成轨迹数据
     5. generate_report / generate_report_db — 生成结构化分析报告
     """
-    def __init__(self, task_id, video_path, coordinates, margin):
+    def __init__(self, task_id, video_path, coordinates, margin, camera_id=None):
         self.pixmap = None
         self.place_frame = []
         self.count = 0
@@ -174,6 +175,10 @@ class ProcessVideoTools():
         self.video_width = None
         self.fps = None
         self.wrapMatrix = None
+        self.camera_id = camera_id or None
+        self.camera_profile = None
+        self.undistort_map1 = None
+        self.undistort_map2 = None
         self.keyframes = []
         if coordinates != '':
             self.keyframes = parse_calibration(coordinates)
@@ -242,6 +247,10 @@ class ProcessVideoTools():
                 break
             task_manager.update_progress(self.task_id, current_frame, total_frames, "Adding borders to frames")
             current_frame += 1
+            # 去畸变必须发生在绿边和单应性投影之前，确保视频、场地角点、
+            # 跟踪框与最终米制数据都处于同一个坐标系。
+            if self.undistort_map1 is not None:
+                frame = cv2.remap(frame, self.undistort_map1, self.undistort_map2, cv2.INTER_LINEAR)
             processed_frame = add_border(frame)
             out.write(processed_frame)
         # 释放资源
@@ -343,9 +352,22 @@ class ProcessVideoTools():
         self.cap.open(self.video_path)
         if not self.cap.isOpened():
             print("无法打开视频")
-        self.fps = int(self.cap.get(cv2.CAP_PROP_FPS))
-        frame_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) + 2 * self.margin
-        frame_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) + 2 * self.margin
+        self.fps = float(self.cap.get(cv2.CAP_PROP_FPS))
+        raw_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        raw_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        if self.camera_id:
+            self.camera_profile = load_camera_profile(self.camera_id)
+            self.undistort_map1, self.undistort_map2 = make_undistort_maps(
+                self.camera_profile, (raw_width, raw_height)
+            )
+            # 前端标注基于原始视频；在后端将所有关键帧映射到去畸变后视频，
+            # 并保留边框偏移，后续裁剪与单应性投影无需再做坐标换算。
+            self.keyframes = [
+                {**keyframe, "points": undistort_points(keyframe["points"], self.camera_profile, self.margin)}
+                for keyframe in self.keyframes
+            ]
+        frame_height = raw_height + 2 * self.margin
+        frame_width = raw_width + 2 * self.margin
         self.video_width = frame_width
         self.video_height = frame_height
         return True
@@ -355,7 +377,11 @@ class ProcessVideoTools():
     '''
 
     def get_scaled_polygon(self):
-        return np.array([(int(p[0]), int(p[1])) for p in self.points])
+        corners = {point["id"]: point for point in self.points}
+        return np.array([
+            (int(corners[point_id]["x"]), int(corners[point_id]["y"]))
+            for point_id in ("top_left", "top_right", "bottom_right", "bottom_left")
+        ])
 
     def display_frame_with_points(self, frame_pixmap):
         """

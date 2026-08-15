@@ -36,6 +36,7 @@ from services.player_data_manager import player_data_manager
 from services.role_cluster import cluster_role_from_db
 from services.task_manager import task_manager
 from services.video_processor import generate_report_db, process_annotations, process_video
+from services.camera_profile import list_camera_profiles
 
 # 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
@@ -81,7 +82,8 @@ async def upload_video(
         background_tasks: BackgroundTasks,
         video: UploadFile = File(...),
         margin: int = Form(...),         # 场地外扩边框宽度（像素）
-        coordinates: str = Form(...)     # 场地四个角点的 JSON 坐标 [{x,y}, ...]
+        coordinates: str = Form(...),    # 场地四个角点/关键帧 JSON
+        camera_id: Optional[str] = Form(None),  # 可选：固定机位棋盘格标定配置
 ):
 
     # 生成唯一任务ID
@@ -111,8 +113,10 @@ async def upload_video(
         task_id,
         video_path,
         coordinates,  # 需转换为实际坐标格式（如JSON解析）
-        margin
+        margin,
+        camera_id,
     )
+
 
     return JSONResponse(
         content={
@@ -120,6 +124,12 @@ async def upload_video(
         },
         status_code=200,
     )
+
+
+@app.get("/api/camera-profiles")
+async def get_camera_profiles():
+    """列出可用于固定机位去畸变的本地标定配置。"""
+    return {"profiles": list_camera_profiles()}
 
 @app.get("/api/status/{task_id}")
 async def get_status(task_id: str):
