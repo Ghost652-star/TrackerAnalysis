@@ -19,6 +19,10 @@ class Settings:
 
     ALLOWED_VIDEO_TYPES = ["video/mp4", "video/avi"]
 
+    # 视频分析默认处理完整比赛。设置为正整数时可用于开发/排障时限制处理帧数。
+    # 例如：MAX_VIDEO_FRAMES=300；0（默认）表示不限制。
+    MAX_VIDEO_FRAMES = int(os.environ.get("MAX_VIDEO_FRAMES", "0"))
+
     # 数据库
     MYSQL_USER = "root"
     MYSQL_PASSWORD = "123456"

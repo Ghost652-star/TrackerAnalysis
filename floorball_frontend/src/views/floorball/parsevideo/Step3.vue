@@ -43,7 +43,6 @@
                 () => {
                   choosedTeam = 'Blue';
                   completeRole();
-
                 }
               "
               >提交蓝队为我方球队</a-button
@@ -77,7 +76,7 @@
 <script lang="ts" setup>
   /**
    * Step3：人工校正步骤（可选）
-   * 1. 从 KMeans 聚类结果加载角色分组 → 支持手动调整角色（红队/蓝队/裁判/忽略）
+   * 1. 从 KMeans 聚类结果加载队伍分组 → 支持手动调整为红队/蓝队/忽略。
    * 2. 选择队伍后提交 → 触发 complete_annotation + need_association_database
    * 3. 将 track_id 与球员数据库中的 player_id 匹配 → 完成球员身份关联
    */
@@ -301,7 +300,6 @@
   function determineTeamName(role: string): string {
     if (role.includes('Red')) return 'Red Team';
     if (role.includes('Blue')) return 'Blue Team';
-    if (role.includes('Referee')) return 'Referee';
     return 'Ignore';
   }
 
@@ -399,9 +397,7 @@
     // 事件与新的 role 对应关系
     const roleMap = {
       '11': { role: 'Red Player', group: 'Red Team' },
-      '13': { role: 'Referee', group: 'Referee' },
       '21': { role: 'Blue Player', group: 'Blue Team' },
-      '23': { role: 'Referee', group: 'Referee' },
       ignore: { role: 'Ignore', group: 'Ignore' },
     };
 

@@ -85,15 +85,15 @@ def init(video_name_input='DHU黑咖vsFOX_1', field_size=(28, 15), base_dir=None
 
 # 绘制运动轨迹
 def draw_movement(data, entity_id, field_img, output_dir):
-    """绘制运动轨迹并保存为图像"""
+    """在 28×15 米篮球场坐标中绘制运动轨迹。"""
     entity_data = data[data['id'] == entity_id].iloc[::3]
-    x, y, frames = entity_data['x'], entity_data['y'], entity_data['frame']
+    x, y, frames = entity_data['x_real'], entity_data['y_real'], entity_data['frame']
     cmap, norm = cm.viridis, Normalize(vmin=0, vmax=data['frame'].max())
     colors = cmap(norm(frames))
 
     plt.close('all')
     plt.figure(figsize=(32, 16))
-    plt.imshow(field_img, interpolation='none')
+    plt.imshow(field_img, extent=[0, field_width, field_height, 0], interpolation='none')
     for i in range(len(x) - 1):
         plt.plot(x.iloc[i:i+2], y.iloc[i:i+2], color=colors[i], linewidth=4)
     plt.scatter(x, y, c=colors, s=50, edgecolor='black', zorder=5)
@@ -105,7 +105,9 @@ def draw_movement(data, entity_id, field_img, output_dir):
     cbar.ax.set_aspect(50)
     cbar.set_label('Frame Index', fontsize=14)
     # plt.colorbar(sm, ax=ax, orientation='horizontal').set_label('Frame Index', fontsize=14)
-    plt.title(f'Entity {entity_id} Movement', fontsize=20)
+    plt.xlabel('Court length (m)')
+    plt.ylabel('Court width (m)')
+    plt.title(f'Player {entity_id} Movement', fontsize=20)
     plt.savefig(f'{output_dir}/entity_{entity_id}_movement.png')
     # plt.show()
     plt.close()
@@ -119,7 +121,10 @@ def draw_heatmap(data, entity_id, field_img, grid_size=(50, 50), output_dir=None
     y_bins = np.linspace(0, field_height, grid_height + 1)
     x, y = data[data['id'] == entity_id]['x_real'], data[data['id'] == entity_id]['y_real']
     heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
-    heatmap /= np.sum(heatmap)
+    total_samples = np.sum(heatmap)
+    if total_samples == 0:
+        return '', 0.0, 0.0, 0.0, 0.0
+    heatmap /= total_samples
     plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
@@ -129,10 +134,8 @@ def draw_heatmap(data, entity_id, field_img, grid_size=(50, 50), output_dir=None
     if output_dir:
         plt.savefig(f'{output_dir}/entity_{entity_id}_heatmap.png')
     plt.close()
-    # heatmap值大于阈值的横纵坐标范围
-    # 随机生成一个对应维度的heatmap
-    heatmap_random = np.random.rand(*heatmap.shape)
-    y_index, x_index = np.where(heatmap_random > 0.0)
+    # 返回实际被访问网格的范围，供报告描述球员的常用区域。
+    y_index, x_index = np.where(heatmap > 0.0)
     y_index_max , y_index_min = np.max(y_index), np.min(y_index)
     x_index_max , x_index_min = np.max(x_index), np.min(x_index)
     heatmap_x_min, heatmap_x_max = x_bins[x_index_min], x_bins[x_index_max]
@@ -150,11 +153,14 @@ def draw_team_heatmap(data, field_img, team_color, grid_size=(50, 50), output_di
     x_bins = np.linspace(0, field_width, grid_width + 1)
     y_bins = np.linspace(0, field_height, grid_height + 1)
     sum_heatmap = np.zeros((grid_height, grid_width))
-    for entity_id in team_data['id']:
+    for entity_id in team_data['id'].unique():
         x, y = data[data['id'] == entity_id]['x_real'], data[data['id'] == entity_id]['y_real']
         heatmap, _, _ = np.histogram2d(y, x, bins=[y_bins, x_bins])
         sum_heatmap += heatmap
-    sum_heatmap /= np.sum(sum_heatmap)
+    total_samples = np.sum(sum_heatmap)
+    if total_samples == 0:
+        return '', sum_heatmap
+    sum_heatmap /= total_samples
     plt.close('all')
     plt.figure(figsize=(16, 8))
     plt.imshow(field_img, extent=[0, field_width, field_height, 0])
@@ -283,7 +289,8 @@ def total_blind_analysis(blinds, total_frames):
 def interpolate_missing_frames(id_data, all_frames):
     """对每个id的数据进行插值填充"""
     id_data = id_data.set_index('frame').reindex(all_frames)
-    id_data[['x', 'y']] = id_data[['x', 'y']].interpolate(method='linear', limit_direction='both')
+    position_cols = [col for col in ('x', 'y', 'x_real', 'y_real') if col in id_data.columns]
+    id_data[position_cols] = id_data[position_cols].interpolate(method='linear', limit_direction='both')
     return id_data.reset_index()
 
 
@@ -311,6 +318,7 @@ def interpolate_missing_frames_dup(team_data, all_frames):
     return result_data
 
 def calculate_direction_change(data, k=5, threshold=60):
+    position_cols = ['x_real', 'y_real'] if {'x_real', 'y_real'}.issubset(data.columns) else ['x', 'y']
     def calculate_angle(vector1, vector2):
         """计算两个向量的夹角，返回角度"""
         norm1 = np.linalg.norm(vector1)
@@ -332,7 +340,7 @@ def calculate_direction_change(data, k=5, threshold=60):
         if not id_data.empty:
             id_data = interpolate_missing_frames(id_data, all_frames)
             id_vectors = [
-                (id_data.iloc[i + k][['x', 'y']].values - id_data.iloc[i][['x', 'y']].values)
+                (id_data.iloc[i + k][position_cols].values - id_data.iloc[i][position_cols].values)
                 for i in range(k, len(id_data) - k, k)
             ]
             vectors[id] = id_vectors
@@ -369,9 +377,9 @@ def calculate_direction_change(data, k=5, threshold=60):
         id_data = data[data['id'] == id].reset_index(drop=True)  # 选择第一个ID进行方向变化计算
         id_data = interpolate_missing_frames(id_data, all_frames)
         for i in range(k, len(id_data) - k, k):
-            prev_point = id_data.iloc[i - k][['x', 'y']].values
-            curr_point = id_data.iloc[i][['x', 'y']].values
-            next_point = id_data.iloc[i + k][['x', 'y']].values
+            prev_point = id_data.iloc[i - k][position_cols].values
+            curr_point = id_data.iloc[i][position_cols].values
+            next_point = id_data.iloc[i + k][position_cols].values
             # 计算前后两个向量
             vector1 = curr_point - prev_point
             vector2 = next_point - curr_point
@@ -386,41 +394,47 @@ def calculate_direction_change(data, k=5, threshold=60):
 
 # 速度、加速度随时间变化图
 def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
-    """绘制速度、加速度随时间变化图（使用场地米制坐标 x_real/y_real）"""
-    entity_data = data[data['id'] == entity_id]
-    if 'x_real' in entity_data.columns and 'y_real' in entity_data.columns:
-        x, y = entity_data['x_real'], entity_data['y_real']
-    else:
-        x, y = entity_data['x'], entity_data['y']
-    frames = entity_data['frame']
-    x_diff, y_diff = np.diff(x), np.diff(y)
-    speed = np.sqrt(x_diff ** 2 + y_diff ** 2) / fps
+    """按实际帧间隔计算米制速度（m/s）和加速度（m/s²）。"""
+    entity_data = data[data['id'] == entity_id].sort_values('frame')
+    if fps <= 0 or len(entity_data) < 3:
+        return '', 0, np.array([]), np.array([])
+    x, y = entity_data['x_real'].to_numpy(), entity_data['y_real'].to_numpy()
+    frames = entity_data['frame'].to_numpy()
+    frame_deltas = np.diff(frames)
+    valid = frame_deltas > 0
+    distance = np.hypot(np.diff(x), np.diff(y))
+    interval_s = frame_deltas[valid] / fps
+    speed = distance[valid] / interval_s
+    speed_frames = frames[1:][valid]
 
     if len(speed) < 2:
         # 数据点太少，无法计算加速度，返回空值
-        return "", 0, [], []
+        return "", 0, np.array([]), np.array([])
 
-    acceleration = np.diff(speed) / fps
+    acceleration_interval_s = np.diff(speed_frames) / fps
+    valid_acceleration = acceleration_interval_s > 0
+    acceleration = np.diff(speed)[valid_acceleration] / acceleration_interval_s[valid_acceleration]
+    acceleration_frames = speed_frames[1:][valid_acceleration]
 
     # 创建双坐标轴
     fig, ax1 = plt.subplots(figsize=(16, 8))
 
     # 绘制速度
-    ax1.plot(frames.iloc[1:], speed, label='Speed', color='blue')
+    ax1.plot(speed_frames, speed, label='Speed', color='blue')
     if len(speed) > 0:
-        ax1.scatter(frames.iloc[np.argmax(speed)], speed[np.argmax(speed)], color='green', s=100, label='Max Speed')
-        ax1.scatter(frames.iloc[np.argmin(speed)], speed[np.argmin(speed)], color='black', s=100, label='Min Speed')
+        ax1.scatter(speed_frames[np.argmax(speed)], speed[np.argmax(speed)], color='green', s=100, label='Max Speed')
+        ax1.scatter(speed_frames[np.argmin(speed)], speed[np.argmin(speed)], color='black', s=100, label='Min Speed')
     ax1.set_xlabel('Frame Index', fontsize=14)
-    ax1.set_ylabel('Speed', fontsize=14, color='blue')
+    ax1.set_ylabel('Speed (m/s)', fontsize=14, color='blue')
     ax1.tick_params(axis='y', labelcolor='blue')
 
     # 创建共享 x 轴的右侧坐标轴
     ax2 = ax1.twinx()
-    ax2.plot(frames.iloc[2:], acceleration, label='Acceleration', color='red')
+    ax2.plot(acceleration_frames, acceleration, label='Acceleration', color='red')
     if len(acceleration) > 0:
-        ax2.scatter(frames.iloc[np.argmax(acceleration) + 1], acceleration[np.argmax(acceleration)], color='red', s=100, label='Max Acceleration')
-        ax2.scatter(frames.iloc[np.argmin(acceleration) + 1], acceleration[np.argmin(acceleration)], color='purple', s=100, label='Min Acceleration')
-    ax2.set_ylabel('Acceleration', fontsize=14, color='red')
+        ax2.scatter(acceleration_frames[np.argmax(acceleration)], acceleration[np.argmax(acceleration)], color='red', s=100, label='Max Acceleration')
+        ax2.scatter(acceleration_frames[np.argmin(acceleration)], acceleration[np.argmin(acceleration)], color='purple', s=100, label='Min Acceleration')
+    ax2.set_ylabel('Acceleration (m/s²)', fontsize=14, color='red')
     ax2.tick_params(axis='y', labelcolor='red')
 
     # 设置图例和标题
@@ -432,7 +446,7 @@ def draw_speed_acceleration(data, entity_id, output_dir, fps, threshold=None):
     # 高强度跑动时间
     if threshold is None:
         threshold = np.quantile(speed, 0.75)
-    high_intensity_time = np.sum(speed > threshold) / fps
+    high_intensity_time = np.sum(interval_s[speed > threshold])
 
     # 同时返回速度、加速度的列表
     return f'{output_dir}/entity_{entity_id}_speed_acceleration.png', round(high_intensity_time, 2), speed, acceleration
@@ -466,10 +480,10 @@ def draw_team_formation(data, output_dir, team_color, field_img, field_size=(28,
     else:
         # 绘制场地和队员
         plt.figure(figsize=(16, 8))
-        plt.imshow(field_img)
+        plt.imshow(field_img, extent=[0, field_width, field_height, 0])
         plt.scatter(
-            triangle_points['x'],
-            triangle_points['y'],
+            triangle_points['x_real'],
+            triangle_points['y_real'],
             c='red' if team_color.lower() == 'red' else 'blue',
             s=100,
             edgecolor='black',
@@ -477,8 +491,8 @@ def draw_team_formation(data, output_dir, team_color, field_img, field_size=(28,
         )
 
         # 获取三角形点的坐标
-        x_coords = triangle_points['x']
-        y_coords = triangle_points['y']
+        x_coords = triangle_points['x_real']
+        y_coords = triangle_points['y_real']
 
         # 绘制连接线
         plt.plot(x_coords.tolist() + [x_coords.iloc[0]],
@@ -509,8 +523,8 @@ def cal_formation_stability(data, team_color, threshold = 120):
         # 遍历每一帧，计算三角形所围成的三个角的角度，若角度大于阈值，则认为阵型不稳定，该帧记为1
         stability = np.zeros(data['frame'].max())
         for frame in range(1,data['frame'].max()):
-            x_coords = team_data[team_data['frame'] == frame]['x']
-            y_coords = team_data[team_data['frame'] == frame]['y']
+            x_coords = team_data[team_data['frame'] == frame]['x_real']
+            y_coords = team_data[team_data['frame'] == frame]['y_real']
             angles = []
             for i in range(3):
                 p1 = np.array([x_coords.values[i], y_coords.values[i]])
@@ -549,8 +563,8 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
     - output_dir: str, 输出图片保存的目录。
     - field_size: tuple, 场地大小（宽度, 高度）。
     """
-    if role not in ['Referee', 'Player', 'Team']:
-        raise ValueError("Invalid role. Please choose from 'Referee', 'Player', or 'Team'.")
+    if role not in ['Player', 'Team']:
+        raise ValueError("Invalid role. Please choose from 'Player' or 'Team'.")
     context = {
         "video_name": video_name,
         "video_path": video_path,
@@ -565,7 +579,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
             team_original_formation_img = draw_team_formation(data,
                                                                output_dir, team_color=team_color,
                                                                field_img=field_img,
-                                                               field_size=(video_info['frame_width'], video_info['frame_height']))
+                                                               field_size=field_size)
             stabilities = cal_formation_stability(data, team_color, threshold=120)
             freq = analyze_unstable_time(stabilities, video_info['fps'], video_info['duration']) # 帧每秒
             team_formation_stability_ratio = np.sum(stabilities) / video_info['frame_count']
@@ -611,11 +625,8 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
             heatmap_path, x_min, x_max, y_min, y_max =  draw_heatmap(role_data, entity_id, field_img, grid_size=(100, 50), output_dir=output_dir)
             cov_xy, max_density_point = analysis_heatmap(role_data, entity_id)
             total_distance = calculate_total_distance(role_data, entity_id)
-            prefix = 'ref' if role == 'Referee' else 'player'
-            if role == 'Player':
-                idx = entity_id
-            elif role == 'Referee':
-                idx = idx + 1
+            prefix = 'player'
+            idx = entity_id
             context.update({
                 f"{prefix}{idx}_trajectory_img": movement_path,
                 f"{prefix}{idx}_heatmap_img": heatmap_path,
@@ -624,17 +635,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
                 f"{prefix}{idx}_cov": round(cov_xy,2),
                 f"{prefix}{idx}_max_density_point": max_density_point
             })
-            # 如果是 Referee，则执行盲区计算
-            if role == 'Referee':
-                blind = calculate_blind_areas(data, video_info['fps'], video_info['frame_count'], id=entity_id)
-                blinds.append(blind)
-                blind_count, blind_duration, max_blind_duration = analyze_blind_areas(blind, video_info['fps'])
-                context.update({
-                    f"{prefix}{idx}_blind_spot_count": int(blind_count),
-                    f"{prefix}{idx}_blind_spot_ratio": round(blind_count / video_info['frame_count'],4),
-                    f"{prefix}{idx}_blind_spot_peak_duration": int(max_blind_duration)
-                })
-            elif role == 'Player':
+            if role == 'Player':
                 speed_curve_path, high_intensity_time, speed, acceleration = draw_speed_acceleration(role_data, entity_id, output_dir, video_info['fps'])
                 context.update({
                     f"{prefix}{idx}_speed_acceleration_img": speed_curve_path,
@@ -643,13 +644,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
                     f"{prefix}{idx}_speeds": speed,
                     f"{prefix}{idx}_acceleration": acceleration,
                 })
-        if role == 'Referee':
-            dual_blind_spot_overlap_ratio,  diagonal_positioning_accuracy  = total_blind_analysis(blinds, video_info['frame_count'])
-            context.update({
-                "dual_blind_spot_overlap_ratio": round(dual_blind_spot_overlap_ratio,2),
-                "diagonal_positioning_accuracy": round(diagonal_positioning_accuracy,2)
-            })
-        elif role == 'Player':
+        if role == 'Player':
             change_cnt, average_counts, _, _ = calculate_direction_change(role_data, k=15)
             for key, value in change_cnt.items():
                 context.update({
@@ -719,9 +714,7 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
 
 if __name__ == '__main__':
     print('analysis start')
-    print('referee')
     startTime = time.time()
-    process_role_data(data, role='Referee', video_info=video_info, field_img=field, output_dir=output_dir)
     print('player')
     process_role_data(data, role='Player', video_info=video_info, field_img=field, output_dir=output_dir)
     print('team')

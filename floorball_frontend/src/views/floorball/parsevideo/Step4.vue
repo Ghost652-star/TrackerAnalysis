@@ -1,11 +1,7 @@
 <template>
   <div class="w-150 m-auto flex flex-col items-center space-y-4">
     <div v-if="reportFailed">
-      <Alert
-        type="error"
-        message="分析报告生成失败，请查看后端日志或重新提交校正。"
-        show-icon
-      />
+      <Alert type="error" message="分析报告生成失败，请查看后端日志或重新提交校正。" show-icon />
     </div>
     <div v-else-if="percent != 100">
       <Alert message="分析报告生成中，请耐心等待，分析完成后即可下载分析报告。" show-icon />
@@ -14,7 +10,9 @@
       type="circle"
       :percent="percent"
       :status="reportFailed ? 'exception' : percent === 100 ? 'success' : 'active'"
-      :format="() => (reportFailed ? '生成失败' : percent === 100 ? '分析完成' : `${percent.toFixed(2)}%`)"
+      :format="
+        () => (reportFailed ? '生成失败' : percent === 100 ? '分析完成' : `${percent.toFixed(2)}%`)
+      "
     />
     <a-button type="primary" @click="handleDownload" :disabled="percent !== 100 || reportFailed">
       下载分析报告
@@ -36,11 +34,11 @@
   }>();
 
   const { createMessage } = useMessage();
-  const percent = ref(0);          // 报告生成进度（0-100）
-  const reportFailed = ref(false);  // 报告生成是否失败
+  const percent = ref(0); // 报告生成进度（0-100）
+  const reportFailed = ref(false); // 报告生成是否失败
   let intervalId: ReturnType<typeof setInterval> | null = null;
 
-  // 下载分析报告 ZIP（包含 Referee.md / Player.md / Team.md + 热力图等图片）
+  // 下载分析报告 ZIP（包含 Player.md / Team.md 与热力图等图片）
   async function handleDownload() {
     try {
       const response = await fetch(`/api/download/pdf/${props.taskId}`);

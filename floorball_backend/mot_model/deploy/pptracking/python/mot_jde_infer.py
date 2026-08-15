@@ -341,10 +341,9 @@ class JDE_Detector(Detector):
             dict: 存储 track_id 对应的角色，格式为 {track_id: role}。
         """
         role_dict = {}  # 存储 track_id 对应的角色
-        roles = ["Red Player", "Blue Player", "Referee", "Other"]  # 角色类别（篮球无守门员）
+        roles = ["Red Player", "Blue Player", "Other"]
         red_player=3
         blue_player=3
-        Referee = 2
 
         # # 创建主窗口
         # root = tk.Tk()
@@ -395,11 +394,8 @@ class JDE_Detector(Detector):
             elif blue_player >0:
                 role_dict[track_id] = roles[1]
                 blue_player-=1
-            elif Referee >0:
-                role_dict[track_id] = roles[2]
-                Referee-=1
             else :
-                role_dict[track_id] = roles[3]
+                role_dict[track_id] = roles[2]
 
 
 

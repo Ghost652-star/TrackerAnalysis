@@ -86,7 +86,7 @@
 <script setup>
   /**
    * ChooseAndMatch：角色校正与球员匹配组件
-   * Step 1 — 展示 KMeans 聚类后的角色分组，支持手动调整（红队/蓝队/裁判/忽略）
+   * Step 1 — 展示 KMeans 聚类后的队伍分组，支持手动调整（红队/蓝队/忽略）
    * Step 2 — 展示待关联球员缩略图，支持与球员数据库中的 player_id 匹配
    */
   import { ref, computed, defineProps, defineEmits, watch } from 'vue';
@@ -126,18 +126,12 @@
     { immediate: true },
   );
 
-  // 事件编码：'11'=红队球员, '13'=裁判, '21'=蓝队球员, '23'=裁判
-  const redTeamOptions = [
-    { text: '调整为球员', event: '11' },
-    { text: '调整为裁判', event: '13' },
-  ];
+  // 事件编码：'11'=红队球员, '21'=蓝队球员
+  const redTeamOptions = [{ text: '调整为球员', event: '11' }];
 
-  const blueTeamOptions = [
-    { text: '调整为球员', event: '21' },
-    { text: '调整为裁判', event: '23' },
-  ];
+  const blueTeamOptions = [{ text: '调整为球员', event: '21' }];
 
-  // 角色调整事件处理：将选中的目标调整为红队球员、蓝队球员或裁判
+  // 队伍调整事件处理：将选中的目标调整为红队或蓝队球员。
   const handleMenuEvent = (event) => {
     if (!selectedRects.value.length) {
       createMessage.error('请先选择一个角色');
@@ -146,9 +140,7 @@
 
     const roleMap = {
       11: 'Red Player',
-      13: 'Referee',
       21: 'Blue Player',
-      23: 'Referee',
     };
 
     updateAnnotation(

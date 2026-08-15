@@ -3,8 +3,6 @@ import json
 import cv2
 import numpy as np
 from sklearn.cluster import KMeans
-from itertools import combinations
-
 from sqlalchemy.orm import Session
 
 from crud.need_annotation_crud import get_annotations, update_predict_role
@@ -107,114 +105,24 @@ def cluster_players(players, n_clusters=3, n_colors=5):
     return valid_players
 
 # 3. 提取守门员
-def extract_goalkeepers(annotations, field_bounds=None):
+def assign_teams(players):
+    """只将场内目标按球衣颜色分为红队、蓝队。
+
+    聚类标签本身没有语义，因此前端仍允许用户在人工校正阶段交换或修改归属。
     """
-    通过位置分析提取守门员：
-    - 移除场地范围外的角色（ignore）
-    - 计算所有角色两两之间的 x 距离，选择 x 间距最大且 y 间距最小的一对作为守门员
-    （守门员通常站位靠近球门，水平距离最大、垂直差距最小）
-
-    :param annotations: 标注列表
-    :param field_bounds: (x_min, x_max, y_min, y_max) 场地边界元组，若为 None 则跳过边界检测
-    """
-
-    ignore_roles = []
-    if field_bounds:
-        x_min, x_max, y_min, y_max = field_bounds
-        for annotation in annotations:
-            x, y, w, h = annotation.tlwh
-            center_x = x + w / 2
-            center_y = y + h / 2
-            if center_x < x_min or center_x > x_max or center_y < y_min or center_y > y_max:
-                annotation.predict_role = "ignore"
-                ignore_roles.append(annotation)
-
-    annotations = [ann for ann in annotations if ann not in ignore_roles]  # 移除 ignore 角色
-
-    goalkeepers = []
-    players = annotations.copy()  # 复制一份作为球员列表
-
-    # 计算所有角色之间的相对距离
-    distances = []
-    for (ann1, ann2) in combinations(annotations, 2):
-        x1, y1, w1, h1 = ann1.tlwh
-        x2, y2, w2, h2 = ann2.tlwh
-        center_x1 = x1 + w1 / 2
-        center_y1 = y1 + h1 / 2
-        center_x2 = x2 + w2 / 2
-        center_y2 = y2 + h2 / 2
-
-        # 计算相对 x 距离和 y 距离
-        dx = abs(center_x1 - center_x2)  # x 距离
-        dy = abs(center_y1 - center_y2)  # y 距离
-        distances.append((ann1, ann2, dx, dy))
-
-    # 按照 x 距离从大到小排序，y 距离从小到大排序
-    distances.sort(key=lambda x: (-x[2], x[3]))  # 先按 x 距离降序，再按 y 距离升序
-
-    # 选择最合适的一对作为守门员
-    if distances:
-        best_pair = distances[0]  # 选择 x 距离最大且 y 距离最小的一对
-        goalkeepers.extend([best_pair[0], best_pair[1]])  # 添加到守门员列表
-        players.remove(best_pair[0])  # 从球员列表中移除
-        players.remove(best_pair[1])  # 从球员列表中移除
-
-    return goalkeepers, players, ignore_roles
-
-# 4. 标记角色
-def assign_roles(players, goalkeepers):
-    """
-    根据 KMeans 聚类结果分配角色名称：
-    - 样本数最少的簇 → Referee（裁判人数通常最少）
-    - 剩余两簇 → Red Player / Blue Player
-    - 守门员根据其 x 坐标位置归属红/蓝方（基于场地左/右半区判断）
-    """
-    # 统计每个聚类的数量
-    cluster_counts = {}
+    clusters = sorted({player.cluster for player in players})
+    if not clusters:
+        return
+    red_cluster = clusters[0]
+    blue_cluster = clusters[1] if len(clusters) > 1 else clusters[0]
     for player in players:
-        cluster = player.cluster
-        if cluster not in cluster_counts:
-            cluster_counts[cluster] = 0
-        cluster_counts[cluster] += 1
-
-    # 找到数量最少的聚类（Referee）
-    referee_cluster = min(cluster_counts, key=cluster_counts.get)
-    remaining = [c for c in cluster_counts if c != referee_cluster]
-    if len(remaining) >= 2:
-        redplayer_cluster = remaining[0]
-        blueplayer_cluster = remaining[1]
-    elif len(remaining) == 1:
-        redplayer_cluster = remaining[0]
-        blueplayer_cluster = remaining[0]
-    else:
-        redplayer_cluster = referee_cluster
-        blueplayer_cluster = referee_cluster
-
-    # 标记角色
-    for player in players:
-        if player.cluster == referee_cluster:
-            player.predict_role = "Referee"
-        elif player.cluster == redplayer_cluster:
-            player.predict_role = "Red Player"
-        elif player.cluster == blueplayer_cluster:
-            player.predict_role = "Blue Player"
-
-    # 标记守门员
-    for goalkeeper in goalkeepers:
-        x, y, w, h = goalkeeper.tlwh
-        center_x = x + w / 2
-        if center_x < 500:  # 根据实际情况调整阈值
-            goalkeeper.predict_role = "Blue GoalKeeper"
-        else:
-            goalkeeper.predict_role = "Red GoalKeeper"
+        player.predict_role = "Red Player" if player.cluster == red_cluster else "Blue Player"
 
 # 5. 主函数
 def cluster_role_from_db(db: Session, task_id: str):
     """
-    主流程：从数据库读取标注 → 提取守门员 → KMeans 球衣颜色聚类 → 分配角色 → 回写数据库
-
-    聚类策略：基于目标图像中心区域的 HSV 主色进行 KMeans 聚类（n=3），
-    分别对应 Red Player / Blue Player / Referee 三种角色。
+    主流程：从数据库读取标注 → KMeans 球衣颜色聚类 → 红/蓝两队 → 回写数据库。
+    场外人员直接标记为 ignore；系统不再生成裁判、守门员等地板球角色。
     """
     # 获取所有标注
     annotations = get_annotations(db, task_id)
@@ -232,22 +140,26 @@ def cluster_role_from_db(db: Session, task_id: str):
     y_coords = [p[1] for p in points]
     field_bounds = (min(x_coords), max(x_coords), min(y_coords), max(y_coords))
 
-    # 提取守门员和球员
-    goalkeepers, players, ignore_roles = extract_goalkeepers(annotations, field_bounds)
+    players, ignore_roles = [], []
+    x_min, x_max, y_min, y_max = field_bounds
+    for annotation in annotations:
+        x, y, w, h = annotation.tlwh
+        center_x, center_y = x + w / 2, y + h / 2
+        if center_x < x_min or center_x > x_max or center_y < y_min or center_y > y_max:
+            annotation.predict_role = "ignore"
+            ignore_roles.append(annotation)
+        else:
+            players.append(annotation)
 
     # 聚类球员
-    players = cluster_players(players, n_clusters=3, n_colors=5)
+    players = cluster_players(players, n_clusters=2, n_colors=5)
 
-    # 标记角色
-    assign_roles(players, goalkeepers)
+    assign_teams(players)
 
-    # 把players，goalkeepers，ignore_roles的predict_role写到annotations里
+    # 回写红/蓝队和忽略项。
     for player in players:
         if hasattr(player, "predict_role"):
             update_predict_role(db, player.annotationId, player.predict_role)
-    for goalkeeper in goalkeepers:
-        if hasattr(goalkeeper, "predict_role"):
-            update_predict_role(db, goalkeeper.annotationId, goalkeeper.predict_role)
     for ignore_role in ignore_roles:
         if hasattr(ignore_role, "predict_role"):
             update_predict_role(db, ignore_role.annotationId, ignore_role.predict_role)

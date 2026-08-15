@@ -148,8 +148,8 @@ async def fetch_result(task_id: str):
 
 @app.get("/api/report/ready/{task_id}")
 async def report_ready(task_id: str):
-    file1_path = settings.result_path("reports", task_id, "Referee.md")
-    file2_path = settings.result_path("reports", task_id, "Player.md")
+    file1_path = settings.result_path("reports", task_id, "Player.md")
+    file2_path = settings.result_path("reports", task_id, "Team.md")
     task = task_manager.get_task(task_id)
     status = task.status if task else None
     ready = os.path.exists(file1_path) and os.path.exists(file2_path)
@@ -163,9 +163,8 @@ async def report_ready(task_id: str):
 @app.get("/api/download/pdf/{id}")
 async def download_pdf(id: str):
     report_dir = settings.result_path("reports", id)
-    file1_path = os.path.join(report_dir, "Referee.md")
-    file2_path = os.path.join(report_dir, "Player.md")
-    file3_path = os.path.join(report_dir, "Team.md")
+    file1_path = os.path.join(report_dir, "Player.md")
+    file2_path = os.path.join(report_dir, "Team.md")
     imgs_dir = settings.result_path("imgs", id)
 
     if not os.path.exists(file1_path) or not os.path.exists(file2_path):
@@ -174,7 +173,7 @@ async def download_pdf(id: str):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmpzip:
         zip_filename = tmpzip.name
         with ZipFile(zip_filename, 'w') as zipf:
-            for report_name in ("Referee.md", "Player.md", "Team.md"):
+            for report_name in ("Player.md", "Team.md"):
                 report_path = os.path.join(report_dir, report_name)
                 if os.path.exists(report_path):
                     arcname = os.path.join("reports", id, report_name).replace("\\", "/")

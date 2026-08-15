@@ -22,6 +22,12 @@ from models.base import SessionLocal
 from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import get_video_info, init, process_role_data
+from services.homography import (
+    get_matrix,
+    nearest_keyframe_points,
+    parse_calibration,
+    remap_keyframe_times,
+)
 from services.task_manager import task_manager
 
 
@@ -168,18 +174,11 @@ class ProcessVideoTools():
         self.video_width = None
         self.fps = None
         self.wrapMatrix = None
+        self.keyframes = []
         if coordinates != '':
-            data = json.loads(coordinates)
-
-            # 提取坐标并保存到列表中（兼容 keyframes 嵌套格式）
-            if isinstance(data, dict) and 'keyframes' in data:
-                kf = data['keyframes'][0]
-                self.points = [(p['x'], p['y']) for p in kf['points']]
-            else:
-                self.points = [(point["x"], point["y"]) for point in data]
-
-            # 打印结果
-            print("解析后的坐标列表：", self.points)
+            self.keyframes = parse_calibration(coordinates)
+            self.points = list(self.keyframes[0]["points"])
+            print("解析后的标定关键帧：", self.keyframes)
 
         self.video_path = settings.upload_path(f"{task_id}.mp4")
 
@@ -207,7 +206,7 @@ class ProcessVideoTools():
         if not os.path.exists(self.imgs_storage_path):
             os.makedirs(self.imgs_storage_path)
 
-        self.test_length = 200
+        self.max_video_frames = settings.MAX_VIDEO_FRAMES
 
     '''
     截取原视频，逐帧添加边框后保存为新的视频
@@ -233,7 +232,8 @@ class ProcessVideoTools():
                 cv2.BORDER_CONSTANT, value=(0, 249, 26)
             )
 
-        total_frames = min(total_frames, self.test_length)
+        if self.max_video_frames > 0:
+            total_frames = min(total_frames, self.max_video_frames)
         current_frame = 1
 
         for _ in tqdm(range(total_frames), desc="Adding borders to frames", unit="frame"):
@@ -271,9 +271,12 @@ class ProcessVideoTools():
         fps = cap.get(cv2.CAP_PROP_FPS)
 
         # Define the crop_frame function
-        polygon = self.get_scaled_polygon()
-
-        def crop_frame(frame):
+        def crop_frame(frame, frame_id):
+            # 对平移/轻微变焦镜头使用最近关键帧的场地多边形；轨迹投影阶段
+            # 则使用线性插值的单应矩阵，避免将场外区域送入追踪器。
+            polygon = np.array(
+                nearest_keyframe_points(self.keyframes, frame_id), dtype=np.int32
+            )
             # Create a black mask
             mask = np.zeros((frame_height, frame_width), dtype=np.uint8)
             # Fill the polygon area with white
@@ -295,17 +298,22 @@ class ProcessVideoTools():
         out = cv2.VideoWriter(output_video_path, fourcc, fps, (frame_width, frame_height))
 
         # Process frames
-        total_frames = min(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), self.test_length)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if self.max_video_frames > 0:
+            total_frames = min(total_frames, self.max_video_frames)
         current_frame = 1
         # Process frames with progress bar
         with tqdm(total=total_frames, desc="cropping", unit="frame") as pbar:
             while True:
+                if current_frame > total_frames:
+                    break
                 ret, frame = cap.read()
                 if not ret:
                     break
                 task_manager.update_progress(self.task_id, current_frame, total_frames, "cropping")
+                frame_id = current_frame - 1
                 current_frame += 1
-                processed_frame = crop_frame(frame)
+                processed_frame = crop_frame(frame, frame_id)
                 out.write(processed_frame)
                 pbar.update(1)  # 更新进度条
 
@@ -320,15 +328,11 @@ class ProcessVideoTools():
     '''
 
     def process_video(self):
-        # 交换后两个点的位置
-        self.points[2], self.points[3] = self.points[3], self.points[2]
-        src_points = np.array(self.points, dtype=np.float32)
-        dst_points = np.array(
-            [[0, 0], [self.video_width, 0], [0, self.video_height], [self.video_width, self.video_height]],
-            dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(src_points, dst_points)
-        self.wrapMatrix = matrix
-        self.points[2], self.points[3] = self.points[3], self.points[2]
+        self.keyframes = remap_keyframe_times(self.keyframes, self.fps)
+        self.points = list(self.keyframes[0]["points"])
+        self.wrapMatrix = get_matrix(
+            self.keyframes, 0, self.video_width, self.video_height
+        )
 
     '''
     打开视频文件并获取帧率、宽度、高度
@@ -448,9 +452,13 @@ class ProcessVideoTools():
                     k = 0.30
                     y = k * y1 + (1 - k) * y2
                     original_point = np.array([x, y, 1.0])
-                    changed_point = self.wrapMatrix.dot(original_point)
+                    frame_id = max(0, int(float(split_line[0])) - 1)
+                    wrap_matrix = get_matrix(
+                        self.keyframes, frame_id, self.video_width, self.video_height
+                    )
+                    changed_point = wrap_matrix.dot(original_point)
                     changed_point_x = changed_point[0] / changed_point[2]
-                    changed_point_y = changed_point[1] / changed_point[2] - 450
+                    changed_point_y = changed_point[1] / changed_point[2]
 
                     scaled_x = int(changed_point_x)
                     scaled_y = int(changed_point_y)
@@ -544,12 +552,10 @@ class ProcessVideoTools():
 
     def generate_report(self):
         video_name = self.task_id
-        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(40, 20), _video_path='')
+        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(28, 15), _video_path='')
         print('-' * 50)
         print('analysis start')
         startTime = time.time()
-        print('referee')
-        referee_context = process_role_data(data, role='Referee', video_info=video_info, field_img=field, output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
         print('player')
         player_context = process_role_data(data, role='Player', video_info=video_info, field_img=field, output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
         print('team')
@@ -559,8 +565,6 @@ class ProcessVideoTools():
         print('time cost:', time.time() - startTime)
         print('-' * 50)
 
-        print('referee context')
-        print(referee_context)
         print('player context')
         print(player_context)
         print('team context')
@@ -570,7 +574,7 @@ class ProcessVideoTools():
 
     def generate_report_db(self):
         video_name = self.task_id
-        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(40, 20), _video_path='')
+        data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(28, 15), _video_path='')
         print('------------------------analysis start------------------------')
         # 读取数据库中对应task_id的annotation
         db = SessionLocal()
@@ -590,9 +594,6 @@ class ProcessVideoTools():
         print('player')
         player_context = process_role_data(data, role='Player', video_info=video_info, field_img=field,
                                            output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
-        print('referee')
-        referee_context = process_role_data(data, role='Referee', video_info=video_info, field_img=field,
-                                            output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
         print('team')
         try:
             team_context = process_role_data(data, role='Team', video_info=video_info, field_img=field,
