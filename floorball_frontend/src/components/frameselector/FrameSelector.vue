@@ -56,8 +56,8 @@
         </button>
       </div>
       <p class="hint"
-        >拖动 7 个球场线交点到对应位置；镜头移动时请再保存一组关键帧。至少保留 4 个角点，建议全部 7
-        点。</p
+        >拖动可见地标到对应球场线；每组必须保留四个角点，并建议使用 8–12
+        个点。镜头移动时请再保存一组关键帧。</p
       >
       <ul class="kf-list" v-if="keyframes.length">
         <li v-for="kf in keyframes" :key="kf.frame">
@@ -74,6 +74,22 @@
       <label>边框宽度 (px): </label>
       <input type="number" v-model.number="borderWidth" min="0" @input="updateWrapperStyle" />
     </div>
+    <div class="control-panel landmark-panel">
+      <label>参与标定的地标（{{ activePointIds.length }}/12）</label>
+      <div class="landmark-list">
+        <label v-for="point in points" :key="point.id">
+          <input
+            v-model="activePointIds"
+            type="checkbox"
+            :value="point.id"
+            :disabled="cornerIds.includes(point.id)"
+            @change="resetKeyframesForLandmarkChange"
+          />
+          {{ point.label }}
+        </label>
+      </div>
+      <p class="hint">四个场地角点必须保留；不清楚或被遮挡的可选点请取消，避免错误点影响标定。</p>
+    </div>
   </div>
 </template>
 
@@ -81,6 +97,7 @@
   import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 
   const emit = defineEmits(['update:borderWidth', 'update:points', 'update:calibration']);
+  const cornerIds = ['top_left', 'top_right', 'bottom_right', 'bottom_left'];
 
   const props = defineProps({
     thumbUrl: {
@@ -111,8 +128,49 @@
     { id: 'top_mid', label: '上边中点', court_x: 0.5, court_y: 0, x: 50, y: 20 },
     { id: 'bottom_mid', label: '下边中点', court_x: 0.5, court_y: 1, x: 50, y: 80 },
     { id: 'center', label: '中心点', court_x: 0.5, court_y: 0.5, x: 50, y: 50 },
+    {
+      id: 'left_lane_top',
+      label: '左罚球区上角',
+      court_x: 5.8 / 28,
+      court_y: 5.05 / 15,
+      x: 32,
+      y: 36,
+    },
+    {
+      id: 'left_lane_bottom',
+      label: '左罚球区下角',
+      court_x: 5.8 / 28,
+      court_y: 9.95 / 15,
+      x: 32,
+      y: 64,
+    },
+    {
+      id: 'right_lane_top',
+      label: '右罚球区上角',
+      court_x: 22.2 / 28,
+      court_y: 5.05 / 15,
+      x: 68,
+      y: 36,
+    },
+    {
+      id: 'right_lane_bottom',
+      label: '右罚球区下角',
+      court_x: 22.2 / 28,
+      court_y: 9.95 / 15,
+      x: 68,
+      y: 64,
+    },
+    {
+      id: 'center_circle_top',
+      label: '中圈上点',
+      court_x: 0.5,
+      court_y: (7.5 - 1.8) / 15,
+      x: 50,
+      y: 40,
+    },
   ];
   const points = ref(createDefaultPoints());
+  const activePointIds = ref(createDefaultPoints().map((point) => point.id));
   const isDragging = ref(false);
   const dragIndex = ref(-1);
   const offsetX = ref(0);
@@ -214,13 +272,15 @@
     const w = imageWidth.value;
     const h = imageHeight.value;
     if (!w || !h) return [];
-    return points.value.map((point) => ({
-      // 标点位于原始画面；处理端会先添加边框，因此明确加上边框偏移。
-      // 旧逻辑按“含边框尺寸”缩放，会让四个场地角点发生比例偏移。
-      ...point,
-      x: Math.round((point.x / 100) * w + borderWidth.value),
-      y: Math.round((point.y / 100) * h + borderWidth.value),
-    }));
+    return points.value
+      .filter((point) => activePointIds.value.includes(point.id))
+      .map((point) => ({
+        // 标点位于原始画面；处理端会先添加边框，因此明确加上边框偏移。
+        // 旧逻辑按“含边框尺寸”缩放，会让四个场地角点发生比例偏移。
+        ...point,
+        x: Math.round((point.x / 100) * w + borderWidth.value),
+        y: Math.round((point.y / 100) * h + borderWidth.value),
+      }));
   };
 
   const emitCalibration = () => {
@@ -241,7 +301,7 @@
 
   const saveKeyframe = () => {
     const pts = getActualCoordinates();
-    if (pts.length < 4) return;
+    if (pts.length < 8) return;
     const time = videoEl.value ? videoEl.value.currentTime : currentTime.value;
     const frame = Math.round(time * assumedFps.value);
     const existing = keyframes.value.findIndex((k) => k.frame === frame);
@@ -269,11 +329,18 @@
     const w = imageWidth.value;
     const h = imageHeight.value;
     if (w > 0 && h > 0 && kf.points?.length >= 4) {
-      points.value = kf.points.map((p) => ({
-        ...p,
-        x: ((p.x - borderWidth.value) / w) * 100,
-        y: ((p.y - borderWidth.value) / h) * 100,
-      }));
+      activePointIds.value = kf.points.map((point) => point.id);
+      const savedById = Object.fromEntries(kf.points.map((point) => [point.id, point]));
+      points.value = createDefaultPoints().map((defaultPoint) => {
+        const saved = savedById[defaultPoint.id];
+        if (!saved) return defaultPoint;
+        return {
+          ...defaultPoint,
+          ...saved,
+          x: ((saved.x - borderWidth.value) / w) * 100,
+          y: ((saved.y - borderWidth.value) / h) * 100,
+        };
+      });
     }
   };
 
@@ -348,10 +415,19 @@
     () => {
       keyframes.value = [];
       points.value = createDefaultPoints();
+      activePointIds.value = createDefaultPoints().map((point) => point.id);
       currentTime.value = 0;
       emitCalibration();
     },
   );
+
+  const resetKeyframesForLandmarkChange = () => {
+    // 所有关键帧必须使用相同地标集合；修改选择后要求重新保存关键帧。
+    if (keyframes.value.length) {
+      keyframes.value = [];
+      emitCalibration();
+    }
+  };
 
   onMounted(() => {
     document.addEventListener('mousemove', handleDrag);
@@ -452,5 +528,12 @@
     border-radius: 4px;
     padding: 4px 12px;
     cursor: pointer;
+  }
+  .landmark-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+    margin-top: 6px;
+    font-size: 12px;
   }
 </style>

@@ -71,6 +71,27 @@
         @update:points="handleUpdatePoints"
         @update:calibration="handleUpdateCalibration"
       />
+      <div class="calibration-quality">
+        <a-button
+          size="small"
+          :disabled="!calibration.keyframes?.length"
+          @click="checkCalibrationQuality"
+        >
+          检查场地标定质量
+        </a-button>
+        <span
+          v-if="calibrationQuality"
+          :class="calibrationQuality.grade === 'good' ? 'quality-good' : 'quality-warning'"
+        >
+          {{ calibrationQuality.message }}
+          <template v-if="calibrationQuality.keyframes?.[0]?.mean_error_m !== null">
+            （{{ calibrationQuality.keyframes?.[0]?.inlier_count }}/{{
+              calibrationQuality.keyframes?.[0]?.point_count
+            }}
+            内点，平均误差 {{ calibrationQuality.keyframes?.[0]?.mean_error_m }}m）
+          </template>
+        </span>
+      </div>
     </div>
   </BasicModal>
 </template>
@@ -107,6 +128,7 @@
   const videoObjectUrl = ref('');
   const cameraProfiles = ref<any[]>([]);
   const selectedCameraId = ref<string | undefined>();
+  const calibrationQuality = ref<any>(null);
 
   onMounted(async () => {
     try {
@@ -196,8 +218,24 @@
 
   function handleUpdateCalibration(val: { keyframes: any[] }) {
     calibration.value = val || { keyframes: [] };
+    calibrationQuality.value = null;
     if (val?.keyframes?.length) {
       coordinates.value = val;
+    }
+  }
+
+  async function checkCalibrationQuality() {
+    try {
+      const response = await fetch('/api/calibration/quality', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(calibration.value),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || '质量检查失败');
+      calibrationQuality.value = result;
+    } catch (error: any) {
+      createMessage.warning(error?.message || '标定质量检查失败');
     }
   }
 
@@ -399,6 +437,22 @@
       label {
         color: rgb(0 0 0 / 85%);
       }
+    }
+
+    .calibration-quality {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12px;
+    }
+
+    .quality-good {
+      color: #389e0d;
+    }
+
+    .quality-warning {
+      color: #d48806;
     }
   }
 </style>

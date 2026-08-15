@@ -37,6 +37,7 @@ from services.role_cluster import cluster_role_from_db
 from services.task_manager import task_manager
 from services.video_processor import generate_report_db, process_annotations, process_video
 from services.camera_profile import list_camera_profiles
+from services.homography import calibration_quality, parse_calibration
 
 # 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
@@ -130,6 +131,15 @@ async def upload_video(
 async def get_camera_profiles():
     """列出可用于固定机位去畸变的本地标定配置。"""
     return {"profiles": list_camera_profiles()}
+
+
+@app.post("/api/calibration/quality")
+async def get_calibration_quality(calibration: dict = Body(...)):
+    """在任务创建前评估篮球场多点标定的 RANSAC 内点与重投影误差。"""
+    try:
+        return calibration_quality(parse_calibration(json.dumps(calibration)))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/api/status/{task_id}")
 async def get_status(task_id: str):

@@ -8,6 +8,33 @@ import numpy as np
 Keyframe = Dict[str, Any]
 CORNER_IDS = ("top_left", "top_right", "bottom_right", "bottom_left")
 
+
+def calibration_quality(keyframes: Sequence[Keyframe]) -> dict:
+    """评估多点标定质量；误差单位为米，供上传页面在处理前提示用户。"""
+    if not keyframes:
+        raise ValueError("没有可评估的关键帧")
+    reports = []
+    for keyframe in keyframes:
+        points = keyframe["points"]
+        if len(points) < 5:
+            reports.append({"frame": keyframe["frame"], "point_count": len(points), "inlier_count": 4, "mean_error_m": None, "max_error_m": None, "grade": "basic"})
+            continue
+        source = np.asarray([[point["x"], point["y"]] for point in points], dtype=np.float32).reshape(-1, 1, 2)
+        destination = np.asarray([[point["court_x"] * 28, point["court_y"] * 15] for point in points], dtype=np.float32).reshape(-1, 1, 2)
+        matrix, mask = cv2.findHomography(source, destination, cv2.RANSAC, 0.15)
+        if matrix is None or mask is None:
+            raise ValueError("无法估计场地标定，请检查点位是否落在对应球场地标上")
+        projected = cv2.perspectiveTransform(source, matrix)
+        errors = np.linalg.norm(projected.reshape(-1, 2) - destination.reshape(-1, 2), axis=1)
+        inliers = mask.reshape(-1).astype(bool)
+        inlier_errors = errors[inliers]
+        mean_error = float(inlier_errors.mean()) if inlier_errors.size else float(errors.mean())
+        max_error = float(inlier_errors.max()) if inlier_errors.size else float(errors.max())
+        grade = "good" if mean_error <= 0.15 and int(inliers.sum()) >= 8 else "warning"
+        reports.append({"frame": keyframe["frame"], "point_count": len(points), "inlier_count": int(inliers.sum()), "mean_error_m": round(mean_error, 3), "max_error_m": round(max_error, 3), "grade": grade})
+    worst = max(reports, key=lambda report: report["mean_error_m"] if report["mean_error_m"] is not None else 999)
+    return {"keyframes": reports, "grade": worst["grade"], "message": "标定质量良好" if worst["grade"] == "good" else "建议检查偏离场地线的点位，至少使用 8 个可见地标。"}
+
 def _normalize_points(points: Sequence[Any]) -> list[dict]:
     """标准化标点；旧四角数据仍可使用，新数据要求每点含球场归一化坐标。"""
     if len(points) < 4:
