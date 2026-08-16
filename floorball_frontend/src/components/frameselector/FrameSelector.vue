@@ -1,138 +1,148 @@
 <template>
   <div class="frame-selector">
-    <div class="image-container" :style="imageWrapperStyle" @click="addExclusionPoint">
-      <video
-        v-if="videoUrl"
-        ref="videoEl"
-        class="image"
-        :src="videoUrl"
-        @loadedmetadata="onVideoMeta"
-        @seeked="onSeeked"
-        muted
-        playsinline
-      ></video>
-      <img v-else :src="thumbUrl" class="image" @load="onImageLoad" ref="image" />
-      <div class="annotation-box" :style="annotationBoxStyle">
-        <div
-          v-for="(point, index) in points"
-          :key="index"
-          class="control-point"
-          :style="pointStyle(point)"
-          @mousedown.stop="startDrag(index, $event)"
-        ></div>
-        <span
-          v-for="point in points"
-          :key="`${point.id}-label`"
-          class="point-label"
-          :style="pointLabelStyle(point)"
-        >
-          {{ point.label }}
-        </span>
+    <div class="calibration-workspace">
+      <div class="calibration-canvas">
+        <div class="image-container" :style="imageWrapperStyle" @click="addExclusionPoint">
+          <video
+            v-if="videoUrl"
+            ref="videoEl"
+            class="image"
+            :src="videoUrl"
+            @loadedmetadata="onVideoMeta"
+            @seeked="onSeeked"
+            muted
+            playsinline
+          ></video>
+          <img v-else :src="thumbUrl" class="image" @load="onImageLoad" ref="image" />
+          <div class="annotation-box" :style="annotationBoxStyle">
+            <div
+              v-for="(point, index) in points"
+              :key="index"
+              class="control-point"
+              :style="pointStyle(point)"
+              @mousedown.stop="startDrag(index, $event)"
+            ></div>
+            <span
+              v-for="point in points"
+              :key="`${point.id}-label`"
+              class="point-label"
+              :style="pointLabelStyle(point)"
+            >
+              {{ point.label }}
+            </span>
+          </div>
+          <svg class="foot-line" :viewBox="`0 0 100 100`" preserveAspectRatio="none">
+            <polygon :points="polygonPoints" />
+            <polygon
+              v-for="(zone, index) in exclusionZones"
+              :key="`exclusion-${index}`"
+              class="exclusion-polygon"
+              :points="exclusionPolygonPoints(zone)"
+            />
+            <polyline
+              v-if="draftExclusionZone.length"
+              class="exclusion-draft"
+              :points="exclusionPolygonPoints(draftExclusionZone)"
+            />
+          </svg>
+        </div>
       </div>
-      <svg class="foot-line" :viewBox="`0 0 100 100`" preserveAspectRatio="none">
-        <polygon :points="polygonPoints" />
-        <polygon
-          v-for="(zone, index) in exclusionZones"
-          :key="`exclusion-${index}`"
-          class="exclusion-polygon"
-          :points="exclusionPolygonPoints(zone)"
-        />
-        <polyline
-          v-if="draftExclusionZone.length"
-          class="exclusion-draft"
-          :points="exclusionPolygonPoints(draftExclusionZone)"
-        />
-      </svg>
-    </div>
 
-    <div class="control-panel" v-if="videoUrl">
-      <label>时间轴</label>
-      <input
-        type="range"
-        min="0"
-        :max="duration || 0"
-        step="0.05"
-        v-model.number="currentTime"
-        @input="onSeekInput"
-        style="width: 100%"
-      />
-      <div class="time-row">
-        <span>{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
-        <span>约第 {{ currentFrame }} 帧</span>
-      </div>
-      <div class="btn-row">
-        <button type="button" class="primary-btn" @click="saveKeyframe">保存当前关键帧</button>
-        <button type="button" class="secondary-btn" @click="loadNearestKeyframePoints">
-          加载最近关键帧角点
-        </button>
-      </div>
-      <p class="hint"
-        >拖动可见地标到对应球场线；每组必须保留四个角点，并建议使用 8–12
-        个点。镜头移动时请再保存一组关键帧。</p
-      >
-      <ul class="kf-list" v-if="keyframes.length">
-        <li v-for="kf in keyframes" :key="kf.frame">
-          <button type="button" class="link" @click="jumpToKeyframe(kf)">
-            {{ formatTime(kf.time) }}（帧 {{ kf.frame }}）
-          </button>
-          <button type="button" class="link danger" @click="removeKeyframe(kf.frame)">删除</button>
-        </li>
-      </ul>
-      <p v-else class="hint warn">尚未保存关键帧，请调整四角后点击「保存当前关键帧」。</p>
-    </div>
-
-    <div class="control-panel">
-      <label>边框宽度 (px): </label>
-      <input type="number" v-model.number="borderWidth" min="0" @input="updateWrapperStyle" />
-    </div>
-    <div class="control-panel landmark-panel">
-      <label>参与标定的地标（{{ activePointIds.length }}/12）</label>
-      <div class="landmark-list">
-        <label v-for="point in points" :key="point.id">
+      <aside class="calibration-controls">
+        <div class="control-panel" v-if="videoUrl">
+          <label>时间轴</label>
           <input
-            v-model="activePointIds"
-            type="checkbox"
-            :value="point.id"
-            :disabled="cornerIds.includes(point.id)"
-            @change="resetKeyframesForLandmarkChange"
+            type="range"
+            min="0"
+            :max="duration || 0"
+            step="0.05"
+            v-model.number="currentTime"
+            @input="onSeekInput"
+            style="width: 100%"
           />
-          {{ point.label }}
-        </label>
-      </div>
-      <p class="hint">四个场地角点必须保留；不清楚或被遮挡的可选点请取消，避免错误点影响标定。</p>
-    </div>
-    <div class="control-panel exclusion-panel">
-      <label>场外屏蔽区</label>
-      <div class="btn-row">
-        <button
-          type="button"
-          class="secondary-btn"
-          :disabled="isDrawingExclusionZone"
-          @click="startExclusionZone"
-          >新增屏蔽区</button
-        >
-        <button
-          v-if="isDrawingExclusionZone"
-          type="button"
-          class="primary-btn"
-          @click="finishExclusionZone"
-          >完成当前区域（至少 3 点）</button
-        >
-      </div>
-      <p v-if="isDrawingExclusionZone" class="hint warn"
-        >请在画面内依次点击区域边界；完成后点击“完成当前区域”。</p
-      >
-      <ul v-if="exclusionZones.length" class="kf-list">
-        <li v-for="(zone, index) in exclusionZones" :key="`zone-${index}`">
-          <span>屏蔽区 {{ index + 1 }}（{{ zone.length }} 点）</span>
-          <button type="button" class="link danger" @click="removeExclusionZone(index)"
-            >删除</button
+          <div class="time-row">
+            <span>{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
+            <span>约第 {{ currentFrame }} 帧</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="primary-btn" @click="saveKeyframe">保存当前关键帧</button>
+            <button type="button" class="secondary-btn" @click="loadNearestKeyframePoints">
+              加载最近关键帧角点
+            </button>
+          </div>
+          <p class="hint"
+            >拖动可见地标到对应球场线；每组必须保留四个角点，并建议使用 8–12
+            个点。镜头移动时请再保存一组关键帧。</p
           >
-        </li>
-      </ul>
-      <p v-else class="hint"
-        >例如圈出替补席、记录台、篮架立柱或摄影区。屏蔽区内的人不会进入追踪数据。</p
-      >
+          <ul class="kf-list" v-if="keyframes.length">
+            <li v-for="kf in keyframes" :key="kf.frame">
+              <button type="button" class="link" @click="jumpToKeyframe(kf)">
+                {{ formatTime(kf.time) }}（帧 {{ kf.frame }}）
+              </button>
+              <button type="button" class="link danger" @click="removeKeyframe(kf.frame)"
+                >删除</button
+              >
+            </li>
+          </ul>
+          <p v-else class="hint warn">尚未保存关键帧，请调整四角后点击「保存当前关键帧」。</p>
+        </div>
+
+        <div class="control-panel">
+          <label>边框宽度 (px): </label>
+          <input type="number" v-model.number="borderWidth" min="0" @input="updateWrapperStyle" />
+        </div>
+        <div class="control-panel landmark-panel">
+          <label>参与标定的地标（{{ activePointIds.length }}/12）</label>
+          <div class="landmark-list">
+            <label v-for="point in points" :key="point.id">
+              <input
+                v-model="activePointIds"
+                type="checkbox"
+                :value="point.id"
+                :disabled="cornerIds.includes(point.id)"
+                @change="resetKeyframesForLandmarkChange"
+              />
+              {{ point.label }}
+            </label>
+          </div>
+          <p class="hint"
+            >四个场地角点必须保留；不清楚或被遮挡的可选点请取消，避免错误点影响标定。</p
+          >
+        </div>
+        <div class="control-panel exclusion-panel">
+          <label>场外屏蔽区</label>
+          <div class="btn-row">
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="isDrawingExclusionZone"
+              @click="startExclusionZone"
+              >新增屏蔽区</button
+            >
+            <button
+              v-if="isDrawingExclusionZone"
+              type="button"
+              class="primary-btn"
+              @click="finishExclusionZone"
+              >完成当前区域（至少 3 点）</button
+            >
+          </div>
+          <p v-if="isDrawingExclusionZone" class="hint warn"
+            >请在画面内依次点击区域边界；完成后点击“完成当前区域”。</p
+          >
+          <ul v-if="exclusionZones.length" class="kf-list">
+            <li v-for="(zone, index) in exclusionZones" :key="`zone-${index}`">
+              <span>屏蔽区 {{ index + 1 }}（{{ zone.length }} 点）</span>
+              <button type="button" class="link danger" @click="removeExclusionZone(index)"
+                >删除</button
+              >
+            </li>
+          </ul>
+          <p v-else class="hint"
+            >例如圈出替补席、记录台、篮架立柱或摄影区。屏蔽区内的人不会进入追踪数据。</p
+          >
+        </div>
+      </aside>
     </div>
   </div>
 </template>
@@ -545,12 +555,29 @@
 
 <style scoped>
   .frame-selector {
-    max-width: 100%;
     margin-top: 12px;
+  }
+  .calibration-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    align-items: start;
+    gap: 20px;
+  }
+  .calibration-canvas {
+    min-width: 0;
+    overflow: auto;
+    max-height: 75vh;
+    text-align: center;
+  }
+  .calibration-controls {
+    max-height: 75vh;
+    overflow-y: auto;
+    padding: 0 4px 12px;
   }
   .image {
     display: block;
     max-width: 100%;
+    max-height: 70vh;
     height: auto;
   }
   .control-panel {
@@ -649,5 +676,14 @@
     gap: 4px 12px;
     margin-top: 6px;
     font-size: 12px;
+  }
+  @media (max-width: 1100px) {
+    .calibration-workspace {
+      grid-template-columns: 1fr;
+    }
+    .calibration-controls {
+      max-height: none;
+      overflow: visible;
+    }
   }
 </style>

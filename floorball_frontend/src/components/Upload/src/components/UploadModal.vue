@@ -1,6 +1,6 @@
 <template>
   <BasicModal
-    width="800px"
+    width="1400px"
     :title="t('component.upload.upload')"
     :okText="t('component.upload.save')"
     v-bind="$attrs"
