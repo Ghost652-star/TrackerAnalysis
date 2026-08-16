@@ -12,6 +12,7 @@ class CameraMotionTracker:
         self.matrix = np.asarray(initial_matrix, dtype=np.float64)
         self.max_lost_frames = max_lost_frames
         self.lost_frames = 0
+        self.disabled = False
 
     @staticmethod
     def _gray(frame: np.ndarray) -> np.ndarray:
@@ -20,9 +21,12 @@ class CameraMotionTracker:
     def reset(self, matrix: np.ndarray) -> None:
         self.matrix = np.asarray(matrix, dtype=np.float64)
         self.lost_frames = 0
+        self.disabled = False
 
     def update(self, previous_frame: np.ndarray, current_frame: np.ndarray) -> np.ndarray | None:
         """返回当前帧映射；无法可靠估计时返回 None，避免错误累计。"""
+        if self.disabled:
+            return None
         previous = self._gray(previous_frame)
         current = self._gray(current_frame)
         corners = cv2.goodFeaturesToTrack(
@@ -68,4 +72,6 @@ class CameraMotionTracker:
 
     def _mark_lost(self) -> None:
         self.lost_frames += 1
+        if self.lost_frames > self.max_lost_frames:
+            self.disabled = True
         return None

@@ -324,7 +324,10 @@ class ProcessVideoTools():
                 else:
                     matrix = tracker.update(previous_frame, frame) if tracker is not None else None
                 self.frame_matrices[frame_id] = matrix
-                previous_frame = frame.copy()
+                if matrix is not None:
+                    # 只在映射有效时推进基准帧；丢帧后以最后一个有效帧重新尝试，
+                    # 避免跳过未知的相机运动而将错误变换累计到球场坐标。
+                    previous_frame = frame.copy()
                 if matrix is None:
                     return frame
             else:

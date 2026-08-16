@@ -36,3 +36,4 @@ def test_tracker_returns_none_for_untrackable_frames():
     assert tracker.update(blank, blank) is None
     assert tracker.update(blank, blank) is None
     assert tracker.update(blank, blank) is None
+    assert tracker.disabled
