@@ -151,7 +151,8 @@ async def get_status(task_id: str):
     return {
         "status": task.status,
         "progress": task.progress,
-        "currentFrame": task.currentFrame
+        "currentFrame": task.currentFrame,
+        "error": task_manager.tasks.get(task_id, {}).get("error"),
     }
 
 

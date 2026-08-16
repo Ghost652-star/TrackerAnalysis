@@ -70,13 +70,14 @@ def init(video_name_input='DHU黑咖vsFOX_1', field_size=(28, 15), base_dir=None
     # 获取视频信息
     video_info = get_video_info(video_path)
     cropped_video_info = get_video_info(video_with_border)
-    x_to_real_scale = field_width / cropped_video_info['frame_width']
-    y_to_real_scale = field_height / cropped_video_info['frame_height']
-
     # 数据加载
     data = pd.read_csv(data_path, sep=',', header=None, names=['frame', 'id', 'x', 'y', 'role'])
-    data['x_real'] = data['x'] * x_to_real_scale
-    data['y_real'] = data['y'] * y_to_real_scale
+    # wrapped_points.txt 已由单应性投影直接写入 28×15 米球场坐标，
+    # 不得再按视频像素二次缩放，否则距离、速度和热图都会失真。
+    x_to_real_scale = 1.0
+    y_to_real_scale = 1.0
+    data['x_real'] = data['x']
+    data['y_real'] = data['y']
     field = cv2.resize(plt.imread(field_path), (cropped_video_info['frame_width'], cropped_video_info['frame_height']))
 
     return data, video_info, field, output_dir

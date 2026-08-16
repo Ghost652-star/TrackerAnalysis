@@ -11,6 +11,7 @@
             type="line"
           />
         </Descriptions.Item>
+        <Descriptions.Item label="当前阶段">{{ processingStage }}</Descriptions.Item>
       </Descriptions>
     </div>
   </div>
@@ -28,6 +29,7 @@
     cropping: 0,         // 裁剪
     processing: 0,       // 模型推理
   });
+  const processingStage = ref('正在准备视频');
 
   const isProcessing = ref(true);
   const showResultDialog = ref(false);
@@ -124,28 +126,38 @@
     emit('next');
   }
 
-  async function handleStatusResponse(response: { status: string; progress?: number }) {
+  async function handleStatusResponse(response: { status: string; progress?: number; error?: string }) {
     if (isVideoAnalysisDone(response.status)) {
       finishVideoAnalysis();
       return true;
     }
     if (response.status === 'failed' || response.status === 'report_failed') {
       isProcessing.value = false;
-      createMessage.error('视频分析失败，请查看后端日志或联系管理员');
+      createMessage.error(response.error || '视频分析失败，请查看后端日志或联系管理员');
       return true;
     }
 
     switch (response.status) {
       case 'Adding borders to frames':
         updateProgressBar('addingBorders', response.progress ?? 0);
+        processingStage.value = '正在进行镜头去畸变和视频预处理';
         break;
       case 'cropping':
         updateProgressBar('addingBorders', 100);
         updateProgressBar('cropping', response.progress ?? 0);
+        processingStage.value = '正在生成场内球场范围';
         break;
       case 'processing':
+      case 'tracking':
         updateProgressBar('cropping', 100);
         updateProgressBar('processing', response.progress ?? 0);
+        processingStage.value = '正在进行 GPU 球员跟踪';
+        break;
+      case 'postprocessing':
+        updateProgressBar('addingBorders', 100);
+        updateProgressBar('cropping', 100);
+        updateProgressBar('processing', 98);
+        processingStage.value = '正在整理轨迹和场地坐标';
         break;
       default:
         break;

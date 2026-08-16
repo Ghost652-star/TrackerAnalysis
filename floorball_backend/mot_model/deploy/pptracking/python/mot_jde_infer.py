@@ -421,7 +421,6 @@ class JDE_Detector(Detector):
         return role_dict
 
     def predict_video(self, video_file='', camera_id=1,video_output_path=''):
-        task_id=video_output_path.split('/')[-1]
         video_out_name = 'mot_output.mp4'
         if camera_id != -1:
             capture = cv2.VideoCapture(camera_id)
@@ -487,7 +486,7 @@ class JDE_Detector(Detector):
             ret, frame = capture.read()
             if not ret:
                 break
-            task_manager.update_progress(task_id,current_frame,frame_count,"processing")
+            task_manager.update_progress(self.task_id, current_frame, frame_count, "tracking")
             current_frame += 1
             # if frame_id % 10 == 0:
             #     print('Tracking frame: %d' % (frame_id))

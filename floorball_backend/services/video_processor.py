@@ -23,8 +23,9 @@ from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import get_video_info, init, process_role_data
 from services.homography import (
+    court_polygon_in_source,
     get_matrix,
-    nearest_keyframe_points,
+    is_point_on_court,
     parse_calibration,
     remap_keyframe_times,
 )
@@ -44,25 +45,14 @@ def process_video(task_id, video_path, coordinates, margin, camera_id=None, excl
         print("透视变换完毕")
         video_process_tools.crop_polygon()
         print("视频裁剪完毕")
-        task_manager.update_progress(task_id, 0, 1, "processing")
+        task_manager.update_progress(task_id, 0, 1, "tracking")
         video_process_tools.tracing_model()
         print("模型运行完毕")
     except Exception as e:
         print(f"[ERROR] 视频处理失败 task={task_id}: {e}")
         import traceback
         traceback.print_exc()
-        db = SessionLocal()
-        try:
-            from models.task import Task
-            task = db.query(Task).filter(Task.taskId == task_id).first()
-            if task:
-                task.status = "failed"
-                task.progress = 0
-                db.commit()
-        finally:
-            db.close()
-        task_manager.tasks[task_id]["status"] = "failed"
-        task_manager.tasks[task_id]["progress"] = 0.0
+        task_manager.fail_task(task_id, str(e))
         raise
 
 def generate_report(task_id):
@@ -301,11 +291,11 @@ class ProcessVideoTools():
 
         # Define the crop_frame function
         def crop_frame(frame, frame_id):
-            # 对平移/轻微变焦镜头使用最近关键帧的场地多边形；轨迹投影阶段
-            # 则使用线性插值的单应矩阵，避免将场外区域送入追踪器。
-            polygon = np.array(
-                nearest_keyframe_points(self.keyframes, frame_id), dtype=np.int32
-            )
+            # 用户仅需标画面内可见地标；完整 FIBA 球场由单应矩阵反投影
+            # 自动生成。球场角落即使落在画面外，OpenCV 也会正确处理可见部分。
+            polygon = np.round(
+                court_polygon_in_source(self.keyframes, frame_id)
+            ).astype(np.int32)
             # Create a black mask
             mask = np.zeros((frame_height, frame_width), dtype=np.uint8)
             # Fill the polygon area with white
@@ -360,7 +350,7 @@ class ProcessVideoTools():
         self.keyframes = remap_keyframe_times(self.keyframes, self.fps)
         self.points = list(self.keyframes[0]["points"])
         self.wrapMatrix = get_matrix(
-            self.keyframes, 0, self.video_width, self.video_height
+            self.keyframes, 0
         )
 
     '''
@@ -408,11 +398,7 @@ class ProcessVideoTools():
     '''
 
     def get_scaled_polygon(self):
-        corners = {point["id"]: point for point in self.points}
-        return np.array([
-            (int(corners[point_id]["x"]), int(corners[point_id]["y"]))
-            for point_id in ("top_left", "top_right", "bottom_right", "bottom_left")
-        ])
+        return np.round(court_polygon_in_source(self.keyframes, 0)).astype(np.int32)
 
     def display_frame_with_points(self, frame_pixmap):
         """
@@ -514,14 +500,16 @@ class ProcessVideoTools():
                     original_point = np.array([x, y, 1.0])
                     frame_id = max(0, int(float(split_line[0])) - 1)
                     wrap_matrix = get_matrix(
-                        self.keyframes, frame_id, self.video_width, self.video_height
+                        self.keyframes, frame_id
                     )
                     changed_point = wrap_matrix.dot(original_point)
                     changed_point_x = changed_point[0] / changed_point[2]
                     changed_point_y = changed_point[1] / changed_point[2]
+                    if not is_point_on_court(changed_point_x, changed_point_y):
+                        continue
 
-                    scaled_x = int(changed_point_x)
-                    scaled_y = int(changed_point_y)
+                    scaled_x = int(round(changed_point_x))
+                    scaled_y = int(round(changed_point_y))
                     line = f'{split_line[0]},{split_line[1]},{changed_point_x},{changed_point_y},{split_line[10]}'
                     file_txt.write(line + '\n')  # 写入行并换行
                     # 构建 point 字典
@@ -605,6 +593,7 @@ class ProcessVideoTools():
                     raise  # CPU 也失败则真的出错
                 print(f'[INFO] falling back to CPU...')
 
+        task_manager.update_progress(self.task_id, 0, 1, "postprocessing")
         self.data = self.read_txt_by_line(f'{self.data_storage_path}/cropped_anno_filled.txt')
 
         task_manager.complete_task(self.task_id, self.report_storage_path)

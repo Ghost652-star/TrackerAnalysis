@@ -64,6 +64,7 @@ class TaskManager:
 
     def update_progress(self, task_id, current_frame, total_frames,status):
         """更新任务处理进度（同步内存缓存和数据库）"""
+        total_frames = max(int(total_frames), 1)
         progress = (current_frame / total_frames) * 100
         self.tasks[task_id]["status"] = status
         self.tasks[task_id]["progress"] = round(progress, 2)
@@ -92,6 +93,7 @@ class TaskManager:
     def complete_task(self, task_id, result_path):
         """标记任务为已完成，写入结果路径"""
         self.tasks[task_id]["status"] = "completed"
+        self.tasks[task_id]["progress"] = 100.0
         self.tasks[task_id]["result_path"] = result_path
 
         # sql
@@ -101,12 +103,35 @@ class TaskManager:
             if not task:
                 return False
             task.status = "completed"
+            task.progress = 100
             task.resultPath = result_path
             db.commit()
             return True
         except SQLAlchemyError as e:
             db.rollback()
             print(f"数据库错误: {e}")
+            return False
+        finally:
+            db.close()
+
+    def fail_task(self, task_id, error_message: str):
+        """标记任务失败，避免前端持续等待，并在进程内保留可读错误信息。"""
+        task_state = self.tasks[task_id]
+        task_state["status"] = "failed"
+        task_state["progress"] = 0.0
+        task_state["error"] = str(error_message)
+
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.taskId == task_id).first()
+            if not task:
+                return False
+            task.status = "failed"
+            db.commit()
+            return True
+        except SQLAlchemyError as e:
+            db.rollback()
+            print(f"数据库错误(fail_task): {e}")
             return False
         finally:
             db.close()

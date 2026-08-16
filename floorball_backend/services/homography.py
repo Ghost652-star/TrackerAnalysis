@@ -7,6 +7,8 @@ import numpy as np
 
 Keyframe = Dict[str, Any]
 CORNER_IDS = ("top_left", "top_right", "bottom_right", "bottom_left")
+COURT_WIDTH_M = 28.0
+COURT_HEIGHT_M = 15.0
 
 
 def calibration_quality(keyframes: Sequence[Keyframe]) -> dict:
@@ -20,7 +22,7 @@ def calibration_quality(keyframes: Sequence[Keyframe]) -> dict:
             reports.append({"frame": keyframe["frame"], "point_count": len(points), "inlier_count": 4, "mean_error_m": None, "max_error_m": None, "grade": "basic"})
             continue
         source = np.asarray([[point["x"], point["y"]] for point in points], dtype=np.float32).reshape(-1, 1, 2)
-        destination = np.asarray([[point["court_x"] * 28, point["court_y"] * 15] for point in points], dtype=np.float32).reshape(-1, 1, 2)
+        destination = np.asarray([[point["court_x"] * COURT_WIDTH_M, point["court_y"] * COURT_HEIGHT_M] for point in points], dtype=np.float32).reshape(-1, 1, 2)
         matrix, mask = cv2.findHomography(source, destination, cv2.RANSAC, 0.15)
         if matrix is None or mask is None:
             raise ValueError("无法估计场地标定，请检查点位是否落在对应球场地标上")
@@ -53,8 +55,8 @@ def _normalize_points(points: Sequence[Any]) -> list[dict]:
             item.update({"id": str(point.get("id", f"point_{index}")), "court_x": float(point["court_x"]), "court_y": float(point["court_y"])})
         result.append(item)
     ids = [point["id"] for point in result]
-    if len(set(ids)) != len(ids) or not all(corner in ids for corner in CORNER_IDS):
-        raise ValueError("每个关键帧必须包含且只包含一次四个场地角点")
+    if len(set(ids)) != len(ids):
+        raise ValueError("每个关键帧的场地地标 ID 必须唯一")
     return result
 
 def parse_calibration(coordinates: str) -> List[Keyframe]:
@@ -93,21 +95,53 @@ def interpolate_points(keyframes: Sequence[Keyframe], frame_id: int) -> list[dic
             return _lerp_points(left["points"], right["points"], (frame_id-left["frame"])/(right["frame"]-left["frame"]))
     return list(keyframes[-1]["points"])
 
-def nearest_keyframe_points(keyframes: Sequence[Keyframe], frame_id: int) -> list[tuple[float, float]]:
-    best = min(keyframes, key=lambda keyframe: abs(keyframe["frame"] - frame_id))
-    by_id = {point["id"]: point for point in best["points"]}
-    return [(by_id[point_id]["x"], by_id[point_id]["y"]) for point_id in CORNER_IDS]
-
-def matrix_from_points(points: Sequence[dict], dst_w: float, dst_h: float) -> np.ndarray:
+def matrix_from_points(
+    points: Sequence[dict],
+    dst_w: float = COURT_WIDTH_M,
+    dst_h: float = COURT_HEIGHT_M,
+) -> np.ndarray:
     src = np.asarray([[point["x"], point["y"]] for point in points], dtype=np.float32)
     dst = np.asarray([[point["court_x"] * dst_w, point["court_y"] * dst_h] for point in points], dtype=np.float32)
-    if len(points) == 4: return cv2.getPerspectiveTransform(src, dst)
+    if len(points) == 4:
+        return cv2.getPerspectiveTransform(src, dst)
     matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
     if matrix is None or int(mask.sum()) < 4: raise ValueError("多点单应性估计失败，请检查各点是否对应同一条球场线")
     return matrix
 
-def get_matrix(keyframes: Sequence[Keyframe], frame_id: int, dst_w: float, dst_h: float) -> np.ndarray:
+def get_matrix(
+    keyframes: Sequence[Keyframe],
+    frame_id: int,
+    dst_w: float = COURT_WIDTH_M,
+    dst_h: float = COURT_HEIGHT_M,
+) -> np.ndarray:
     return matrix_from_points(interpolate_points(keyframes, int(frame_id)), dst_w, dst_h)
+
+
+def court_polygon_in_source(
+    keyframes: Sequence[Keyframe],
+    frame_id: int,
+    court_width_m: float = COURT_WIDTH_M,
+    court_height_m: float = COURT_HEIGHT_M,
+) -> np.ndarray:
+    """将标准篮球场矩形反投影回当前视频帧，供裁剪器生成自动场内 mask。"""
+    matrix = get_matrix(keyframes, frame_id, court_width_m, court_height_m)
+    try:
+        inverse = np.linalg.inv(matrix)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("场地单应矩阵不可逆，请重新标定可见地标") from exc
+    court_polygon = np.asarray(
+        [[[0.0, 0.0], [court_width_m, 0.0], [court_width_m, court_height_m], [0.0, court_height_m]]],
+        dtype=np.float32,
+    )
+    polygon = cv2.perspectiveTransform(court_polygon, inverse).reshape(-1, 2)
+    if not np.isfinite(polygon).all():
+        raise ValueError("场地范围反投影失败，请重新标定可见地标")
+    return polygon
+
+
+def is_point_on_court(x: float, y: float) -> bool:
+    """判断米制脚点是否位于 FIBA 28×15 米场地（含边线）内。"""
+    return 0.0 <= float(x) <= COURT_WIDTH_M and 0.0 <= float(y) <= COURT_HEIGHT_M
 
 def remap_keyframe_times(keyframes: List[Keyframe], fps: float) -> List[Keyframe]:
     remapped = []
