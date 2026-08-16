@@ -67,6 +67,7 @@
       <FrameSelector
         :thumbUrl="fileListRef[0]['thumbUrl']"
         :videoUrl="videoObjectUrl"
+        :camera-mode="cameraMode"
         @update:border-width="handleUpdateBorderWidth"
         @update:points="handleUpdatePoints"
         @update:calibration="handleUpdateCalibration"
@@ -110,11 +111,8 @@
   // utils
   import { checkImgType, getBase64WithFile, checkVideoType, getVideoThumbnail } from '../helper';
   import { buildUUID } from '@/utils/uuid';
-  import { isFunction } from '@/utils/is';
-  import { warn } from '@/utils/log';
   import FileList from './FileList.vue';
   import { useI18n } from '@/hooks/web/useI18n';
-  import { get } from 'lodash-es';
 
   import FrameSelector from '@/components/frameselector/FrameSelector.vue';
 
@@ -318,6 +316,7 @@
       formData.append('coordinates', JSON.stringify(calibration.value));
       formData.append('margin', String(Math.round(borderWidth.value)));
       formData.append('exclusion_zones', JSON.stringify(exclusionZones.value));
+      formData.append('camera_mode', props.cameraMode);
       if (selectedCameraId.value) {
         formData.append('camera_id', selectedCameraId.value);
       }

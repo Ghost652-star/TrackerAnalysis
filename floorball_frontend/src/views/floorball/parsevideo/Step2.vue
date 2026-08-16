@@ -25,9 +25,9 @@
 
   // 三个处理阶段的进度百分比（0-100）
   const progressStatus = ref({
-    addingBorders: 0,    // 加边框
-    cropping: 0,         // 裁剪
-    processing: 0,       // 模型推理
+    addingBorders: 0, // 加边框
+    cropping: 0, // 裁剪
+    processing: 0, // 模型推理
   });
   const processingStage = ref('正在准备视频');
 
@@ -108,9 +108,7 @@
 
   function isVideoAnalysisDone(status: string) {
     return (
-      status === 'completed' ||
-      status === 'generating_report' ||
-      status.startsWith('generating ')
+      status === 'completed' || status === 'generating_report' || status.startsWith('generating ')
     );
   }
 
@@ -126,7 +124,11 @@
     emit('next');
   }
 
-  async function handleStatusResponse(response: { status: string; progress?: number; error?: string }) {
+  async function handleStatusResponse(response: {
+    status: string;
+    progress?: number;
+    error?: string;
+  }) {
     if (isVideoAnalysisDone(response.status)) {
       finishVideoAnalysis();
       return true;
@@ -146,6 +148,11 @@
         updateProgressBar('addingBorders', 100);
         updateProgressBar('cropping', response.progress ?? 0);
         processingStage.value = '正在生成场内球场范围';
+        break;
+      case 'camera_motion':
+        updateProgressBar('addingBorders', 100);
+        updateProgressBar('cropping', response.progress ?? 0);
+        processingStage.value = '正在追踪相机移动并更新球场映射';
         break;
       case 'processing':
       case 'tracking':

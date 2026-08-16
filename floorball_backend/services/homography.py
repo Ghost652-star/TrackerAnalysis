@@ -125,6 +125,15 @@ def court_polygon_in_source(
 ) -> np.ndarray:
     """将标准篮球场矩形反投影回当前视频帧，供裁剪器生成自动场内 mask。"""
     matrix = get_matrix(keyframes, frame_id, court_width_m, court_height_m)
+    return court_polygon_from_matrix(matrix, court_width_m, court_height_m)
+
+
+def court_polygon_from_matrix(
+    matrix: np.ndarray,
+    court_width_m: float = COURT_WIDTH_M,
+    court_height_m: float = COURT_HEIGHT_M,
+) -> np.ndarray:
+    """将给定的像素→球场米制矩阵反投影为视频像素中的球场四边形。"""
     try:
         inverse = np.linalg.inv(matrix)
     except np.linalg.LinAlgError as exc:

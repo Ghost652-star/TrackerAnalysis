@@ -64,12 +64,21 @@
             <span>约第 {{ currentFrame }} 帧</span>
           </div>
           <div class="btn-row">
-            <button type="button" class="primary-btn" @click="saveKeyframe">保存当前关键帧</button>
+            <button type="button" class="primary-btn" @click="saveKeyframe">
+              {{ cameraMode === 'follow_pan' ? '保存当前修正关键帧' : '保存当前关键帧' }}
+            </button>
             <button type="button" class="secondary-btn" @click="loadNearestKeyframePoints">
-              加载最近关键帧地标
+              {{ cameraMode === 'follow_pan' ? '加载最近修正关键帧' : '加载最近关键帧地标' }}
             </button>
           </div>
-          <p class="hint">只勾选并拖动画面内清晰可见的球场地标；每组选择 8–12 个点。系统会自动推算完整球场范围；镜头移动时请再保存一组关键帧。</p>
+          <p v-if="cameraMode === 'follow_pan'" class="hint"
+            >请先在首帧选择 8–12
+            个可见地标并保存初始标定。系统会自动跟踪同一机位的左右移动；跟丢时在当前画面保存一组修正关键帧。</p
+          >
+          <p v-else class="hint"
+            >只勾选并拖动画面内清晰可见的球场地标；每组选择 8–12
+            个点。系统会自动推算完整球场范围；镜头移动时请再保存一组关键帧。</p
+          >
           <ul class="kf-list" v-if="keyframes.length">
             <li v-for="kf in keyframes" :key="kf.frame">
               <button type="button" class="link" @click="jumpToKeyframe(kf)">
@@ -80,7 +89,9 @@
               >
             </li>
           </ul>
-          <p v-else class="hint warn">尚未保存关键帧，请调整至少 8 个可见地标后点击「保存当前关键帧」。</p>
+          <p v-else class="hint warn"
+            >尚未保存关键帧，请调整至少 8 个可见地标后点击「保存当前关键帧」。</p
+          >
         </div>
 
         <div class="control-panel">
@@ -100,7 +111,10 @@
               {{ point.label }}
             </label>
           </div>
-          <p class="hint">不清楚、被遮挡或不在画面内的地标请取消；至少保留 8 个清晰可见的点，避免错误点影响标定。</p>
+          <p class="hint"
+            >不清楚、被遮挡或不在画面内的地标请取消；至少保留 8
+            个清晰可见的点，避免错误点影响标定。</p
+          >
         </div>
         <div class="control-panel exclusion-panel">
           <label>场外屏蔽区</label>
@@ -157,6 +171,10 @@
     videoUrl: {
       type: String,
       default: '',
+    },
+    cameraMode: {
+      type: String,
+      default: 'manual_keyframes',
     },
   });
 

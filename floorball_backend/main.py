@@ -38,6 +38,7 @@ from services.task_manager import task_manager
 from services.video_processor import generate_report_db, process_annotations, process_video
 from services.camera_profile import list_camera_profiles
 from services.homography import calibration_quality, parse_calibration
+from services.camera_mode import normalize_camera_mode
 
 # 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
@@ -53,6 +54,20 @@ def _ensure_task_coordinates_column():
     except Exception as e:
         # Non-MySQL or already compatible — ignore
         print(f"[WARN] skip alter tasks.coordinates: {e}")
+
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE tasks ADD COLUMN cameraMode VARCHAR(32) NULL")
+    except Exception as e:
+        # 已存在时不同 MySQL 版本的报错文本不同，继续执行默认值回填即可。
+        print(f"[INFO] tasks.cameraMode column already present or cannot be added: {e}")
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE tasks SET cameraMode = 'manual_keyframes' WHERE cameraMode IS NULL OR cameraMode = ''"
+            )
+    except Exception as e:
+        print(f"[WARN] skip tasks.cameraMode default backfill: {e}")
 
 _ensure_task_coordinates_column()
 
@@ -85,8 +100,13 @@ async def upload_video(
         margin: int = Form(...),         # 场地外扩边框宽度（像素）
         coordinates: str = Form(...),    # 场地四个角点/关键帧 JSON
         camera_id: Optional[str] = Form(None),  # 可选：固定机位棋盘格标定配置
+        camera_mode: Optional[str] = Form(None),
         exclusion_zones: str = Form("[]"),  # 原始画面中的场外屏蔽多边形
 ):
+    try:
+        camera_mode = normalize_camera_mode(camera_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # 生成唯一任务ID
     task_id = str(uuid.uuid4())
@@ -107,7 +127,7 @@ async def upload_video(
     contest_name = contest_name or task_id
 
     # 初始化任务状态
-    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name)
+    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name, camera_mode)
 
     # 启动后台任务处理视频
     background_tasks.add_task(
@@ -118,6 +138,7 @@ async def upload_video(
         margin,
         camera_id,
         exclusion_zones,
+        camera_mode,
     )
 
 
@@ -152,6 +173,7 @@ async def get_status(task_id: str):
         "status": task.status,
         "progress": task.progress,
         "currentFrame": task.currentFrame,
+        "cameraMode": task.cameraMode or "manual_keyframes",
         "error": task_manager.tasks.get(task_id, {}).get("error"),
     }
 

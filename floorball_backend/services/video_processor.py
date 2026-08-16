@@ -23,22 +23,27 @@ from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import get_video_info, init, process_role_data
 from services.homography import (
+    court_polygon_from_matrix,
     court_polygon_in_source,
     get_matrix,
     is_point_on_court,
     parse_calibration,
     remap_keyframe_times,
 )
+from services.camera_mode import FOLLOW_PAN, normalize_camera_mode
+from services.camera_motion import CameraMotionTracker
 from services.camera_profile import load_camera_profile, make_undistort_maps, undistort_points
 from services.task_manager import task_manager
 
 
 
 
-def process_video(task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]"):
+def process_video(task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]", camera_mode=None):
     """视频处理主流程：可选去畸变 → 边框 → 透视投影 → 裁剪 → FairMOT。"""
     try:
-        video_process_tools = ProcessVideoTools(task_id, video_path, coordinates, margin, camera_id, exclusion_zones)
+        video_process_tools = ProcessVideoTools(
+            task_id, video_path, coordinates, margin, camera_id, exclusion_zones, camera_mode
+        )
         video_process_tools.add_border_to_video()
         print("边框添加完毕")
         video_process_tools.process_video()
@@ -156,7 +161,9 @@ class ProcessVideoTools():
     4. tracing_model — 调用 FairMOT 多目标跟踪模型，生成轨迹数据
     5. generate_report / generate_report_db — 生成结构化分析报告
     """
-    def __init__(self, task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]"):
+    def __init__(
+        self, task_id, video_path, coordinates, margin, camera_id=None, exclusion_zones="[]", camera_mode=None
+    ):
         self.pixmap = None
         self.place_frame = []
         self.count = 0
@@ -165,6 +172,8 @@ class ProcessVideoTools():
         self.video_width = None
         self.fps = None
         self.wrapMatrix = None
+        self.camera_mode = normalize_camera_mode(camera_mode)
+        self.frame_matrices = {}
         self.camera_id = camera_id or None
         self.camera_profile = None
         self.undistort_map1 = None
@@ -203,6 +212,12 @@ class ProcessVideoTools():
             os.makedirs(self.imgs_storage_path)
 
         self.max_video_frames = settings.MAX_VIDEO_FRAMES
+
+    def matrix_for_frame(self, frame_id):
+        """为裁剪与脚点投影返回同一份当前帧映射。"""
+        if self.camera_mode == FOLLOW_PAN:
+            return self.frame_matrices.get(int(frame_id))
+        return get_matrix(self.keyframes, int(frame_id))
 
     @staticmethod
     def _parse_exclusion_zones(raw_zones):
@@ -289,13 +304,34 @@ class ProcessVideoTools():
         frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         fps = cap.get(cv2.CAP_PROP_FPS)
 
+        tracker = None
+        previous_frame = None
+        anchors = {keyframe["frame"]: keyframe for keyframe in self.keyframes}
+
         # Define the crop_frame function
         def crop_frame(frame, frame_id):
+            nonlocal tracker, previous_frame
+            if self.camera_mode == FOLLOW_PAN:
+                anchor = anchors.get(frame_id)
+                if anchor is not None:
+                    matrix = get_matrix([anchor], frame_id)
+                    if tracker is None:
+                        tracker = CameraMotionTracker(matrix)
+                    else:
+                        tracker.reset(matrix)
+                elif previous_frame is None:
+                    matrix = None
+                else:
+                    matrix = tracker.update(previous_frame, frame) if tracker is not None else None
+                self.frame_matrices[frame_id] = matrix
+                previous_frame = frame.copy()
+                if matrix is None:
+                    return frame
+            else:
+                matrix = self.matrix_for_frame(frame_id)
             # 用户仅需标画面内可见地标；完整 FIBA 球场由单应矩阵反投影
             # 自动生成。球场角落即使落在画面外，OpenCV 也会正确处理可见部分。
-            polygon = np.round(
-                court_polygon_in_source(self.keyframes, frame_id)
-            ).astype(np.int32)
+            polygon = np.round(court_polygon_from_matrix(matrix)).astype(np.int32)
             # Create a black mask
             mask = np.zeros((frame_height, frame_width), dtype=np.uint8)
             # Fill the polygon area with white
@@ -329,7 +365,8 @@ class ProcessVideoTools():
                 ret, frame = cap.read()
                 if not ret:
                     break
-                task_manager.update_progress(self.task_id, current_frame, total_frames, "cropping")
+                status = "camera_motion" if self.camera_mode == FOLLOW_PAN else "cropping"
+                task_manager.update_progress(self.task_id, current_frame, total_frames, status)
                 frame_id = current_frame - 1
                 current_frame += 1
                 processed_frame = crop_frame(frame, frame_id)
@@ -502,6 +539,10 @@ class ProcessVideoTools():
                     wrap_matrix = get_matrix(
                         self.keyframes, frame_id
                     )
+                    if self.camera_mode == FOLLOW_PAN:
+                        wrap_matrix = self.matrix_for_frame(frame_id)
+                    if wrap_matrix is None:
+                        continue
                     changed_point = wrap_matrix.dot(original_point)
                     changed_point_x = changed_point[0] / changed_point[2]
                     changed_point_y = changed_point[1] / changed_point[2]

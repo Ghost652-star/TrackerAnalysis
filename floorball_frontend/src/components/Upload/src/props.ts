@@ -92,6 +92,10 @@ export const basicProps = {
   },
   // support xxx.xxx.xx
   resultField: propTypes.string.def(''),
+  cameraMode: {
+    type: String as PropType<'manual_keyframes' | 'follow_pan'>,
+    default: 'manual_keyframes',
+  },
 };
 
 export const uploadContainerProps = {
