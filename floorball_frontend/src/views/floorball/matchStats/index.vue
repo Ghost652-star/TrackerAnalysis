@@ -4,9 +4,16 @@
       <p class="hint">
         支持 CSV、Excel 和比赛统计截图。图片会先由视觉模型转为草稿；请核对姓名与数值后再确认入库。
       </p>
-      <a-upload :before-upload="previewImport" :show-upload-list="false" accept=".csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp">
-        <a-button type="primary" :loading="previewing">选择比赛数据文件</a-button>
-      </a-upload>
+      <input
+        ref="nativeFileInput"
+        class="native-file-input"
+        type="file"
+        accept=".csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp"
+        @change="handleNativeFileChange"
+      />
+      <a-button type="primary" :loading="previewing" @click="openNativeFilePicker">
+        选择比赛数据文件
+      </a-button>
       <a-alert v-if="errors.length" class="message" type="error" show-icon :message="errors.join('；')" />
       <a-alert v-if="warnings.length" class="message" type="warning" show-icon :message="warnings.join('；')" />
     </a-card>
@@ -51,6 +58,7 @@
   const saving = ref(false);
   const errors = ref<string[]>([]);
   const warnings = ref<string[]>([]);
+  const nativeFileInput = ref<HTMLInputElement | null>(null);
   const textFields = ['teamName', 'jerseyNumber', 'playerName'];
   const numberFields = ['points', 'rebounds', 'assists', 'steals', 'blocks', 'twoPtMade', 'twoPtAttempted', 'threePtMade', 'threePtAttempted', 'freeThrowMade', 'freeThrowAttempted', 'defensiveRebounds', 'offensiveRebounds', 'turnovers'];
   const columns = [
@@ -70,6 +78,18 @@
     { title: '罚球出手', dataIndex: 'freeThrowAttempted', width: 100 },
     { title: '失误', dataIndex: 'turnovers', width: 85 },
   ];
+
+  function openNativeFilePicker() {
+    nativeFileInput.value?.click();
+  }
+
+  async function handleNativeFileChange(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // 清空 input，确保同一个文件修改后可以再次选择并触发 change。
+    input.value = '';
+    if (file) await previewImport(file);
+  }
 
   async function previewImport(file: File) {
     previewing.value = true;
@@ -126,4 +146,5 @@
   .message { margin-top: 14px; }
   .match-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 16px; }
   .actions { margin-top: 18px; display: flex; justify-content: flex-end; }
+  .native-file-input { display: none; }
 </style>
