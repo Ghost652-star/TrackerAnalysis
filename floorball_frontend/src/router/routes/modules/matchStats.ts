@@ -11,6 +11,7 @@ const matchStats: AppRouteModule = {
     icon: 'ion:stats-chart-outline',
     title: '比赛技术统计',
     orderNo: 2,
+    hideMenu: true,
     ignoreAuth: true,
   },
   children: [

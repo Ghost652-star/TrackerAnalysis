@@ -28,7 +28,7 @@ def _normalize_report_paths(obj, report_dir: str):
     return obj.replace('\\', '/')
 
 
-def generate_report(template, output_path, content):
+def generate_report(template, output_path, content, supplemental_context=""):
     """
     根据模板生成报告
     :param template: 模板字符串
@@ -80,7 +80,10 @@ def generate_report(template, output_path, content):
             placeholder = f"{{{{ {key} }}}}"
             report_content = report_content.replace(placeholder, str(value))
 
-    placeholder_dict = get_placeholder_suggestions(report_content, template, report_dir)
+    prompt_content = report_content
+    if supplemental_context:
+        prompt_content += "\n\n---\n\n" + supplemental_context
+    placeholder_dict = get_placeholder_suggestions(prompt_content, template, report_dir)
     for key, value in placeholder_dict.items():
         placeholder = f"{{{{ {key} }}}}"
         report_content = report_content.replace(placeholder, str(value))

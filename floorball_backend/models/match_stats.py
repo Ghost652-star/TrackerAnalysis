@@ -51,6 +51,7 @@ class MatchPlayerStat(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     matchId = Column(Integer, ForeignKey("matches.matchId"), nullable=False, index=True)
+    playerId = Column(Integer, ForeignKey("players.playerId"), nullable=True, index=True)
     teamName = Column(String(128), nullable=False)
     jerseyNumber = Column(String(24), nullable=True)
     playerName = Column(String(128), nullable=True)

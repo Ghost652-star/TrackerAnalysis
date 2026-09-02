@@ -552,7 +552,7 @@ def cal_total_distance(data, team_color):
         total_distance += calculate_total_distance(team_data, player_id)
     return total_distance
 
-def process_role_data(data, role, video_info, field_img, output_dir, field_size=(28, 15), task_manager=None, task_id=None):
+def process_role_data(data, role, video_info, field_img, output_dir, field_size=(28, 15), task_manager=None, task_id=None, official_stats_context=""):
     """
     根据角色类型处理数据，并调用相关函数完成分析和可视化。
 
@@ -709,7 +709,12 @@ def process_role_data(data, role, video_info, field_img, output_dir, field_size=
                 "team1_total_distance": round(team1_total_distance,2),
                 "team2_total_distance": round(team2_total_distance,2)
             })
-    generate_report(role, settings.result_path("reports", video_name, f"{role}.md"), context)
+    generate_report(
+        role,
+        settings.result_path("reports", video_name, f"{role}.md"),
+        context,
+        supplemental_context=official_stats_context,
+    )
     print(f"Report saved at {settings.result_path('reports', video_name, f'{role}.md')}")
     return context
 

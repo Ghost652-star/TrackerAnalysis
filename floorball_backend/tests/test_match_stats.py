@@ -15,8 +15,19 @@ if BACKEND_DIR not in sys.path:
 
 from services.match_stats import normalize_match_draft, parse_csv_bytes, validate_match_draft
 from models.match_stats import Match, MatchPlayerStat, MatchTeamStat
+from models.player import Player
+from models.task import Task
+from models.association import Association
+from models.player_results import PlayerResults
 from models.base import Base
-from services.match_stats_repository import append_official_stats_to_reports, create_match_from_draft
+import services.match_stats_repository as match_stats_repository
+from services.match_stats_repository import (
+    append_official_stats_to_reports,
+    create_match_from_draft,
+    get_match_center_detail,
+    get_player_center_list,
+    update_player_profile,
+)
 from services.match_stats_vision import parse_vision_draft_json
 
 
@@ -82,6 +93,144 @@ class MatchStatsValidationTests(unittest.TestCase):
         self.assertEqual(2, session.query(MatchTeamStat).count())
         self.assertEqual(2, session.query(MatchPlayerStat).count())
         self.assertEqual("甲", session.query(MatchPlayerStat).filter_by(teamName="红队").one().playerName)
+        session.close()
+
+    def test_confirmed_draft_creates_reusable_player_profiles_by_name_and_team(self):
+        """同名同队的两场统计若未复用球员档案，球员管理会把同一人拆成多行。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        first = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        second = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "绿队", "teamAScore": 4, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 4, "twoPt": "2/2", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "绿队", "playerName": "丙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+
+        create_match_from_draft(session, first)
+        create_match_from_draft(session, second)
+
+        profile = session.query(Player).filter_by(playerName="甲", teamName="红队").one()
+        rows = session.query(MatchPlayerStat).filter_by(playerId=profile.playerId).all()
+        self.assertEqual(1, session.query(Player).filter_by(playerName="甲", teamName="红队").count())
+        self.assertEqual(2, len(rows))
+        session.close()
+
+    def test_match_center_and_player_center_read_the_same_official_stat_rows(self):
+        """赛事页与球员页若各自拼不同数据，会出现比分存在而球员赛程为空的断链。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        draft = normalize_match_draft({
+            "match": {"matchDate": "2026-08-13", "teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        match = create_match_from_draft(session, draft)
+
+        detail = get_match_center_detail(session, match.matchId)
+        players = get_player_center_list(session)
+
+        self.assertEqual("红队", detail["match"]["teamAName"])
+        self.assertEqual(2, len(detail["players"]))
+        self.assertEqual("none", detail["players"][0]["videoStatus"])
+        self.assertEqual(1, next(row for row in players if row["playerName"] == "甲")["matchCount"])
+        session.close()
+
+    def test_updating_player_profile_keeps_original_match_stat_values(self):
+        """修正档案姓名或球队时不应覆盖历史比赛中已确认的得分等原始统计。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        draft = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        create_match_from_draft(session, draft)
+        profile = session.query(Player).filter_by(playerName="甲", teamName="红队").one()
+
+        update_player_profile(session, profile.playerId, "甲（已核对）", "红队")
+
+        self.assertEqual("甲（已核对）", session.query(Player).filter_by(playerId=profile.playerId).one().playerName)
+        self.assertEqual(2, session.query(MatchPlayerStat).filter_by(playerId=profile.playerId).one().points)
+        session.close()
+
+    def test_deleting_one_match_keeps_profiles_used_by_another_match(self):
+        """若删除赛事误删跨比赛球员档案，球员历史列表会在删错一场比赛后断裂。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        first = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        second = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "绿队", "teamAScore": 4, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 4, "twoPt": "2/2", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "绿队", "playerName": "丙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        first_match = create_match_from_draft(session, first)
+        create_match_from_draft(session, second)
+
+        self.assertTrue(
+            hasattr(match_stats_repository, "delete_match_center"),
+            "赛事管理需要提供安全删除单场比赛的服务",
+        )
+        result = match_stats_repository.delete_match_center(session, first_match.matchId)
+
+        self.assertTrue(result["deleted"])
+        self.assertEqual(1, session.query(Match).count())
+        self.assertEqual(2, session.query(MatchPlayerStat).count())
+        self.assertEqual(1, session.query(Player).filter_by(playerName="甲", teamName="红队").count())
+        self.assertEqual(0, session.query(Player).filter_by(playerName="乙", teamName="蓝队").count())
+        session.close()
+
+    def test_report_context_uses_only_the_official_stats_linked_to_this_video_task(self):
+        """若报告上下文混入未关联球员的官方数据，会把别人的得分和篮板归因到错误轨迹。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        draft = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "rebounds": 5, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "rebounds": 9, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        match = create_match_from_draft(session, draft)
+        task = Task(taskId="task-report", videoPath="video.mp4", status="completed", progress=100, matchId=match.matchId)
+        session.add(task)
+        stat_a = session.query(MatchPlayerStat).filter_by(matchId=match.matchId, playerName="甲").one()
+        session.add(Association(taskId=task.taskId, trackId=7, playerId=stat_a.playerId, matchPlayerStatId=stat_a.id))
+        session.commit()
+
+        self.assertTrue(
+            hasattr(match_stats_repository, "build_task_official_stats_context"),
+            "报告生成前需要构建本任务已关联的官方技术统计上下文",
+        )
+        context = match_stats_repository.build_task_official_stats_context(session, task.taskId)
+
+        self.assertIn("球员：甲；球队：红队；得分：2；篮板：5", context)
+        self.assertNotIn("球员：乙", context)
+        self.assertIn("本场比分：红队 2 : 0 蓝队", context)
         session.close()
 
     def test_models_keep_one_match_per_game_and_one_stat_row_per_player(self):

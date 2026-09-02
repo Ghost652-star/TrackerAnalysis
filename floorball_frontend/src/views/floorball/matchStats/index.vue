@@ -44,6 +44,7 @@
 
 <script lang="ts" setup>
   import { ref } from 'vue';
+  import { Alert as AAlert, Card as ACard, Form as AForm, FormItem as AFormItem, InputNumber as AInputNumber, Table as ATable } from 'ant-design-vue';
   import { useMessage } from '@/hooks/web/useMessage';
 
   interface Draft {

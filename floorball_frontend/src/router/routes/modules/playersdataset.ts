@@ -2,11 +2,11 @@ import type { AppRouteModule } from '@/router/types';
 
 import { LAYOUT } from '@/router/constant';
 
-const playermanagment: AppRouteModule = {
-  path: '/player',
-  name: 'players',
+const dataCenter: AppRouteModule = {
+  path: '/data-center',
+  name: 'dataCenter',
   component: LAYOUT,
-  redirect: '/players',
+  redirect: '/data-center/matches',
   meta: {
     hideChildrenInMenu: false,
     icon: 'ant-design:database-outlined',
@@ -16,28 +16,46 @@ const playermanagment: AppRouteModule = {
   },
   children: [
     {
-      path: '/playersList',
-      name: 'playersList',
-      component: () => import('@/views/floorball/dataset/playerTable.vue'),
+      path: 'matches',
+      name: 'matchCenterList',
+      component: () => import('@/views/floorball/matchCenter/MatchList.vue'),
       meta: {
-        title: '队员数据',
+        title: '赛事管理',
+        icon: 'ion:trophy-sharp',
+        hideMenu: false,
+        ignoreAuth: true,
+      },
+    },
+    {
+      path: 'players',
+      name: 'playerCenterList',
+      component: () => import('@/views/floorball/playerCenter/PlayerList.vue'),
+      meta: {
+        title: '球员管理',
         icon: 'ion:people-circle-sharp',
         hideMenu: false,
         ignoreAuth: true,
       },
     },
     {
-      path: '/taskList',
-      name: 'taskList',
-      component: () => import('@/views/floorball/dataset/taskTable.vue'),
-      meta: {
-        title: '历史赛事',
-        icon: 'ion:trophy-sharp',
-        hideMenu: false,
-        ignoreAuth: true,
-      },
+      path: 'matches/:matchId',
+      name: 'matchCenterDetail',
+      component: () => import('@/views/floorball/matchCenter/MatchDetail.vue'),
+      meta: { title: '赛事详情', hideMenu: true, ignoreAuth: true },
+    },
+    {
+      path: 'players/:playerId',
+      name: 'playerCenterDetail',
+      component: () => import('@/views/floorball/playerCenter/PlayerDetail.vue'),
+      meta: { title: '球员详情', hideMenu: true, ignoreAuth: true },
+    },
+    {
+      path: 'players/:playerId/matches/:matchId',
+      name: 'playerMatchCenterDetail',
+      component: () => import('@/views/floorball/playerCenter/PlayerMatchDetail.vue'),
+      meta: { title: '球员单场表现', hideMenu: true, ignoreAuth: true },
     },
   ],
 };
 
-export default playermanagment;
+export default dataCenter;

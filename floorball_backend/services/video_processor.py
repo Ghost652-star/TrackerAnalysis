@@ -34,7 +34,7 @@ from services.camera_mode import FOLLOW_PAN, normalize_camera_mode
 from services.camera_motion import CameraMotionTracker
 from services.camera_profile import load_camera_profile, make_undistort_maps, undistort_points
 from services.task_manager import task_manager
-from services.match_stats_repository import refresh_task_official_stats_in_reports
+from services.match_stats_repository import build_task_official_stats_context, refresh_task_official_stats_in_reports
 
 
 
@@ -673,6 +673,7 @@ class ProcessVideoTools():
         # 读取数据库中对应task_id的annotation
         db = SessionLocal()
         annotations = db.query(Annotation).filter(Annotation.taskId == self.task_id).all()
+        official_stats_context = build_task_official_stats_context(db, self.task_id)
         # 遍历data,如果id和annotation的id相同，就把role赋值给data的role
         # 建立annotation的id和role的映射
         dict_id_role = {}
@@ -682,16 +683,19 @@ class ProcessVideoTools():
         data['id'] = data['id'].astype(str)  # 确保 id 为字符串类型
         data['role'] = data['id'].map(dict_id_role).fillna('-1')  # 使用 map 进行映射
 
+        db.close()
         print('-' * 50)
         print('analysis start')
         startTime = time.time()
         print('player')
         player_context = process_role_data(data, role='Player', video_info=video_info, field_img=field,
-                                           output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
+                                           output_dir=output_dir, task_manager=task_manager, task_id=self.task_id,
+                                           official_stats_context=official_stats_context)
         print('team')
         try:
             team_context = process_role_data(data, role='Team', video_info=video_info, field_img=field,
-                                             output_dir=output_dir, task_manager=task_manager, task_id=self.task_id)
+                                              output_dir=output_dir, task_manager=task_manager, task_id=self.task_id,
+                                              official_stats_context=official_stats_context)
         except Exception as e:
             print(f"[WARN] Team report skipped: {e}")
             team_context = {}

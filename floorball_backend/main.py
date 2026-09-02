@@ -28,6 +28,7 @@ from models.annotation import Annotation
 from models.association import Association
 from models.base import Base, engine, SessionLocal
 from models.match_stats import Match, MatchPlayerStat, MatchTeamStat
+from models.player import Player
 from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save, generate_annotated_video
 from services.annotation_manager import AnnotationManager
@@ -43,6 +44,14 @@ from services.camera_mode import normalize_camera_mode
 from services.match_stats import normalize_match_draft, parse_csv_bytes, validate_match_draft
 from services.match_stats_repository import (
     create_match_from_draft,
+    delete_match_center,
+    get_match_center_detail,
+    get_match_center_list,
+    get_or_create_player_profile,
+    get_player_center_detail,
+    get_player_center_list,
+    get_player_match_center_detail,
+    update_player_profile,
     match_to_dict,
     player_stat_to_dict,
     refresh_task_official_stats_in_reports,
@@ -82,6 +91,8 @@ def _ensure_task_coordinates_column():
         ("ALTER TABLE tasks ADD COLUMN matchId INT NULL", "tasks.matchId"),
         ("ALTER TABLE associations ADD COLUMN matchPlayerStatId INT NULL", "associations.matchPlayerStatId"),
         ("ALTER TABLE associations MODIFY COLUMN playerId INT NULL", "associations.playerId nullable"),
+        ("ALTER TABLE players ADD COLUMN teamName VARCHAR(128) NULL", "players.teamName"),
+        ("ALTER TABLE match_player_stats ADD COLUMN playerId INT NULL", "match_player_stats.playerId"),
     ):
         try:
             with engine.begin() as conn:
@@ -91,6 +102,45 @@ def _ensure_task_coordinates_column():
             print(f"[INFO] {description} already present or cannot be changed: {e}")
 
 _ensure_task_coordinates_column()
+
+
+def _migrate_match_stat_player_profiles():
+    """让已有官方统计拥有真实球员档案，并清理已确认的旧示例数据。"""
+    db = SessionLocal()
+    sample_names = {
+        "Stephen Curry", "Kevin Durant", "LeBron James", "Jayson Tatum",
+        "Luka Doncic", "Nikola Jokic", "Anthony Edwards", "Victor Wembanyama",
+    }
+    try:
+        stats = db.query(MatchPlayerStat).filter(MatchPlayerStat.playerId.is_(None)).all()
+        for stat in stats:
+            profile = get_or_create_player_profile(db, stat.playerName, stat.teamName)
+            if profile:
+                stat.playerId = profile.playerId
+
+        # 已通过单场统计关联的轨迹，同步指向真实球员档案。
+        for association in db.query(Association).filter(Association.matchPlayerStatId.isnot(None)).all():
+            stat = db.query(MatchPlayerStat).filter(MatchPlayerStat.id == association.matchPlayerStatId).first()
+            if stat and stat.playerId:
+                association.playerId = stat.playerId
+
+        # 仅删除用户确认清理的固定示例球员及其孤立旧关联，不碰正式比赛数据。
+        sample_players = db.query(Player).filter(Player.playerName.in_(sample_names)).all()
+        sample_ids = [player.playerId for player in sample_players]
+        if sample_ids:
+            db.query(Association).filter(Association.playerId.in_(sample_ids)).delete(synchronize_session=False)
+            from models.player_results import PlayerResults
+            db.query(PlayerResults).filter(PlayerResults.playerId.in_(sample_ids)).delete(synchronize_session=False)
+            db.query(Player).filter(Player.playerId.in_(sample_ids)).delete(synchronize_session=False)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        print(f"[WARN] match-stat player profile migration skipped: {exc}")
+    finally:
+        db.close()
+
+
+_migrate_match_stat_player_profiles()
 
 app = FastAPI()
 app.add_middleware(
@@ -231,8 +281,26 @@ async def create_match(payload: dict = Body(...), db: Session = Depends(get_db))
 
 @app.get("/api/matches")
 async def list_matches(db: Session = Depends(get_db)):
-    matches = db.query(Match).order_by(Match.matchId.desc()).all()
-    return {"matches": [match_to_dict(match) for match in matches]}
+    return {"matches": get_match_center_list(db)}
+
+
+@app.get("/api/matches/{match_id}/detail")
+async def get_match_detail(match_id: int, db: Session = Depends(get_db)):
+    detail = get_match_center_detail(db, match_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+    return detail
+
+
+@app.delete("/api/matches/{match_id}")
+async def delete_match_detail(match_id: int, db: Session = Depends(get_db)):
+    """删除赛事及其数据库关联；为防误删，原始视频与报告文件保留在磁盘。"""
+    result = delete_match_center(db, match_id)
+    if not result["deleted"]:
+        raise HTTPException(status_code=404, detail="Match not found")
+    for task_id in result["taskIds"]:
+        task_manager.tasks.pop(task_id, None)
+    return {"message": "Match deleted", "taskIds": result["taskIds"]}
 
 
 @app.get("/api/matches/{match_id}/players")
@@ -244,6 +312,43 @@ async def get_match_players(match_id: int, db: Session = Depends(get_db)):
         MatchPlayerStat.teamName, MatchPlayerStat.jerseyNumber, MatchPlayerStat.playerName
     ).all()
     return {"match": match_to_dict(match), "players": [player_stat_to_dict(stat) for stat in stats]}
+
+
+@app.get("/api/player-profiles")
+async def get_players_center(db: Session = Depends(get_db)):
+    return {"players": get_player_center_list(db)}
+
+
+@app.get("/api/player-profiles/{player_id}")
+async def get_player_center(player_id: int, db: Session = Depends(get_db)):
+    detail = get_player_center_detail(db, player_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Player not found")
+    return detail
+
+
+@app.put("/api/player-profiles/{player_id}")
+async def edit_player_center(player_id: int, payload: dict = Body(...), db: Session = Depends(get_db)):
+    try:
+        profile = update_player_profile(
+            db,
+            player_id,
+            payload.get("playerName", ""),
+            payload.get("teamName", ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Player not found")
+    return {"playerId": profile.playerId, "playerName": profile.playerName, "teamName": profile.teamName or ""}
+
+
+@app.get("/api/player-profiles/{player_id}/matches/{match_id}")
+async def get_player_match_center(player_id: int, match_id: int, db: Session = Depends(get_db)):
+    detail = get_player_match_center_detail(db, player_id, match_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Player match data not found")
+    return detail
 
 
 @app.post("/api/task/{task_id}/match")
@@ -278,7 +383,9 @@ async def associate_track_match_player(task_id: str, payload: dict = Body(...), 
         association = Association(taskId=task_id, trackId=int(track_id), playerId=None)
         db.add(association)
     association.matchPlayerStatId = stat.id
+    association.playerId = stat.playerId
     db.commit()
+    sync_player_results_from_context(db, task_id)
     refresh_task_official_stats_in_reports(
         db, task, settings.result_path("reports", task_id)
     )

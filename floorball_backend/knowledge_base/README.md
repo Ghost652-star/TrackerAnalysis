@@ -11,22 +11,22 @@
 | `03_人盯人防守.md` | 人盯人防守体系、协防轮转、训练方法 |
 | `04_快攻与过渡进攻.md` | 快攻发动、推进路线、转换进攻决策 |
 | `05_比赛管理与战术调整.md` | 节奏控制、错位利用、关键时刻策略 |
+| `06_篮球技术统计名词与解读规则.md` | 技术统计术语、常见公式、解读边界与视频分析结合规则 |
 
 ## 使用方式
 
-### 当前（方案 B：关键词匹配）
+### 当前检索与报告链路
 
-`services/knowledge_retriever.py` 会读取本目录下的 Markdown 文件，根据报告类型
-和视频分析数据中的关键词检索相关段落，注入到 DeepSeek 的 prompt 中。
+`services/knowledge_retriever.py` 会读取本目录全部 Markdown 文件，按二、三级标题切分片段。
+配置阿里云 API Key 后，链路为：`qwen-vl-plus` 解读热图/轨迹等报告图片 → `qwen-plus`
+生成战术检索词 → `text-embedding-v3` 以余弦相似度检索知识片段 → 将知识与视频数值、
+已关联的官方比赛技术统计一起交给配置的报告模型（默认 `glm-5.2`）。
 
-### 未来（方案 A：向量检索）
-
-预留了 `KnowledgeRetriever` 接口，可替换为 ChromaDB + 任意 embedding 模型
-（本地 bge/m3e 或 OpenAI/Cohere API）。只需实现 `embed()` 和 `search()` 方法，
-无需改动报告生成流程。
+未配置或调用失败时，系统自动降级为关键词匹配；最终报告使用当前激活的文本 Provider（默认
+`deepseek-chat`）。知识库文本只提供战术参考，报告必须标明官方技术统计与视频推断数据的来源差异。
 
 ## 扩充知识库
 
 1. 将新的战术文档（Markdown/PDF/TXT）放入本目录
 2. 如果是 PDF，先用解析脚本转为文本
-3. 重启后端，`knowledge_retriever.py` 会自动加载新文件
+3. 新增文档后重启后端，或调用 `reload_kb()`，让 `knowledge_retriever.py` 重新加载并向量化
