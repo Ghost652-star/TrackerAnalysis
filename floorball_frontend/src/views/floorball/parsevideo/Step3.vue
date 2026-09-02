@@ -59,6 +59,7 @@
         </div>
       </div>
     </ScrollXTransition>
+    <MatchStatAssociation :task-id="props.taskId" />
     <ScrollXTransition>
       <div class="box" v-show="showPlayerTable">
         <playerTable
@@ -89,6 +90,7 @@
   import defaultImage from '@/assets/images/defaultPlayerPhoto.jpg';
   import { Loading, useLoading } from '@/components/Loading';
   import { getResultUrlPath } from '@/utils/resultUrl';
+  import MatchStatAssociation from './MatchStatAssociation.vue';
 
   const { createMessage } = useMessage();
   // track_id → 角色名称的映射（用于跨分组修改角色后维持一致性）

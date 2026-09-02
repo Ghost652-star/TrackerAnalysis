@@ -34,6 +34,7 @@ from services.camera_mode import FOLLOW_PAN, normalize_camera_mode
 from services.camera_motion import CameraMotionTracker
 from services.camera_profile import load_camera_profile, make_undistort_maps, undistort_points
 from services.task_manager import task_manager
+from services.match_stats_repository import refresh_task_official_stats_in_reports
 
 
 
@@ -708,5 +709,8 @@ class ProcessVideoTools():
         try:
             synced = sync_player_results_from_context(db, self.task_id)
             print(f"[OK] Synced {synced} player_results records for task {self.task_id}")
+            task = db.query(Task).filter(Task.taskId == self.task_id).first()
+            if task and task.matchId:
+                refresh_task_official_stats_in_reports(db, task, self.report_storage_path)
         finally:
             db.close()

@@ -47,6 +47,16 @@
       :dragOptions="fileListDragOptions"
     />
     <div v-if="fileListRef && fileListRef.length > 0" class="camera-profile-picker">
+      <label>关联比赛（可选）</label>
+      <a-select
+        v-model:value="selectedMatchId"
+        allow-clear
+        placeholder="可稍后在人工校正中关联；选择后可把轨迹映射到该场技术统计"
+      >
+        <a-select-option v-for="match in matches" :key="match.matchId" :value="match.matchId">
+          {{ match.matchDate || '未填写日期' }} · {{ match.teamAName }} {{ match.teamAScore }} : {{ match.teamBScore }} {{ match.teamBName }}
+        </a-select-option>
+      </a-select>
       <label>镜头标定配置（可选）</label>
       <a-select
         v-model:value="selectedCameraId"
@@ -129,6 +139,8 @@
   const cameraProfiles = ref<any[]>([]);
   const selectedCameraId = ref<string | undefined>();
   const calibrationQuality = ref<any>(null);
+  const matches = ref<any[]>([]);
+  const selectedMatchId = ref<number | undefined>();
 
   onMounted(async () => {
     try {
@@ -139,6 +151,14 @@
     } catch {
       // 后端尚未升级或暂时不可用时，上传功能仍应保持可用。
       cameraProfiles.value = [];
+    }
+    try {
+      const response = await fetch('/api/matches');
+      if (!response.ok) return;
+      const data = await response.json();
+      matches.value = Array.isArray(data.matches) ? data.matches : [];
+    } catch {
+      matches.value = [];
     }
   });
 
@@ -317,6 +337,9 @@
       formData.append('margin', String(Math.round(borderWidth.value)));
       formData.append('exclusion_zones', JSON.stringify(exclusionZones.value));
       formData.append('camera_mode', props.cameraMode);
+      if (selectedMatchId.value !== undefined) {
+        formData.append('match_id', String(selectedMatchId.value));
+      }
       if (selectedCameraId.value) {
         formData.append('camera_id', selectedCameraId.value);
       }

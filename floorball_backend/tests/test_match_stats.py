@@ -1,0 +1,157 @@
+"""比赛技术统计导入的无数据库单元测试。"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from services.match_stats import normalize_match_draft, parse_csv_bytes, validate_match_draft
+from models.match_stats import Match, MatchPlayerStat, MatchTeamStat
+from models.base import Base
+from services.match_stats_repository import append_official_stats_to_reports, create_match_from_draft
+from services.match_stats_vision import parse_vision_draft_json
+
+
+class MatchStatsValidationTests(unittest.TestCase):
+    def test_report_append_marks_imported_statistics_as_a_separate_source(self):
+        """若报告混淆视频测量与导入技术统计，教练会误把相关性当作视频识别结论。"""
+        with tempfile.TemporaryDirectory() as directory:
+            player_path = os.path.join(directory, "Player.md")
+            team_path = os.path.join(directory, "Team.md")
+            for path in (player_path, team_path):
+                with open(path, "w", encoding="utf-8") as file:
+                    file.write("# 原有视频报告\n")
+            append_official_stats_to_reports(
+                directory,
+                ["## 比赛技术统计（导入数据）\n球员：甲；得分：2。"],
+                "红队 2 : 0 蓝队",
+            )
+            with open(player_path, encoding="utf-8") as file:
+                self.assertIn("比赛技术统计（导入数据）", file.read())
+            with open(team_path, encoding="utf-8") as file:
+                self.assertIn("红队 2 : 0 蓝队", file.read())
+
+    def test_vision_json_parser_accepts_markdown_wrapped_object(self):
+        """视觉模型经常用 Markdown 代码块包裹 JSON，若不剥离会导致图片导入无效。"""
+        parsed = parse_vision_draft_json(
+            "```json\n{\"match\": {\"teamAName\": \"红队\"}, \"playerStats\": []}\n```"
+        )
+        self.assertEqual("红队", parsed["match"]["teamAName"])
+
+    def test_csv_parser_recovers_match_metadata_and_shooting_pairs(self):
+        """标准 CSV 若丢失比赛元信息或 4/12 投篮字段，导入预览就无法校验。"""
+        draft = parse_csv_bytes(
+            "match_date,venue,team_name,team_score,jersey_number,player_name,points,two_pt,three_pt,free_throw\n"
+            "2026-08-13,球馆,红队,2,7,甲,2,1/1,0/0,0/0\n"
+            "2026-08-13,球馆,蓝队,0,8,乙,0,0/0,0/0,0/0\n".encode("utf-8")
+        )
+        normalized = normalize_match_draft(draft)
+
+        self.assertEqual("红队", normalized["match"]["teamAName"])
+        self.assertEqual("蓝队", normalized["match"]["teamBName"])
+        self.assertEqual(1, normalized["playerStats"][0]["twoPtMade"])
+        self.assertEqual(1, normalized["playerStats"][0]["twoPtAttempted"])
+
+    def test_confirmed_draft_creates_one_match_two_team_rows_and_player_rows(self):
+        """确认导入若未拆成比赛/球队/球员三层，后续无法按 taskId 和 trackId 查找。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        draft = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "jerseyNumber": "7", "playerName": "甲", "points": 2,
+                 "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "jerseyNumber": "8", "playerName": "乙", "points": 0,
+                 "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+
+        match = create_match_from_draft(session, draft)
+
+        self.assertIsNotNone(match.matchId)
+        self.assertEqual(1, session.query(Match).count())
+        self.assertEqual(2, session.query(MatchTeamStat).count())
+        self.assertEqual(2, session.query(MatchPlayerStat).count())
+        self.assertEqual("甲", session.query(MatchPlayerStat).filter_by(teamName="红队").one().playerName)
+        session.close()
+
+    def test_models_keep_one_match_per_game_and_one_stat_row_per_player(self):
+        """错误的表结构会迫使每场比赛建表，无法将轨迹稳定关联到单场球员。"""
+        self.assertEqual("matches", Match.__tablename__)
+        self.assertEqual("match_team_stats", MatchTeamStat.__tablename__)
+        self.assertEqual("match_player_stats", MatchPlayerStat.__tablename__)
+        self.assertIn("matchId", MatchPlayerStat.__table__.columns)
+        self.assertIn("teamName", MatchPlayerStat.__table__.columns)
+        self.assertIn("points", MatchPlayerStat.__table__.columns)
+
+    def test_normalize_and_validate_standard_two_team_draft(self):
+        """遗漏的分隔字段或中文字段映射会导致导入草稿无法确认。"""
+        draft = normalize_match_draft({
+            "match": {
+                "matchDate": "2026-08-13",
+                "venue": "上海体育场汇空间B1层",
+                "teamAName": "Jubilee Phoenix",
+                "teamBName": "Suzhou Elite",
+                "teamAScore": "8",
+                "teamBScore": "23",
+            },
+            "playerStats": [
+                {
+                    "teamName": "Jubilee Phoenix", "jerseyNumber": "24", "playerName": "Vincent",
+                    "points": "8", "rebounds": "8", "assists": "3", "steals": "4", "blocks": "9",
+                    "twoPt": "4/12", "threePt": "0/0", "freeThrow": "0/0",
+                    "defensiveRebounds": "2", "offensiveRebounds": "6", "turnovers": "3",
+                },
+                {
+                    "teamName": "Suzhou Elite", "jerseyNumber": "23", "playerName": "丁鹰宇",
+                    "points": "23", "rebounds": "10", "assists": "2", "steals": "5", "blocks": "1",
+                    "twoPt": "10/14", "threePt": "0/1", "freeThrow": "3/4",
+                    "defensiveRebounds": "5", "offensiveRebounds": "5", "turnovers": "4",
+                },
+            ],
+        })
+
+        validation = validate_match_draft(draft)
+
+        self.assertEqual([], validation["errors"])
+        self.assertEqual(4, draft["playerStats"][0]["twoPtMade"])
+        self.assertEqual(12, draft["playerStats"][0]["twoPtAttempted"])
+        self.assertEqual(23, draft["match"]["teamBScore"])
+
+    def test_validation_blocks_impossible_shooting_and_score_mismatch(self):
+        """命中大于出手或球员得分和球队比分不一致时不能写库。"""
+        draft = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {
+                    "teamName": "红队", "jerseyNumber": "7", "playerName": "甲",
+                    "points": 2, "twoPtMade": 3, "twoPtAttempted": 2,
+                    "threePtMade": 0, "threePtAttempted": 0,
+                    "freeThrowMade": 0, "freeThrowAttempted": 0,
+                },
+                {
+                    "teamName": "蓝队", "jerseyNumber": "8", "playerName": "乙",
+                    "points": 0, "twoPtMade": 0, "twoPtAttempted": 0,
+                    "threePtMade": 0, "threePtAttempted": 0,
+                    "freeThrowMade": 0, "freeThrowAttempted": 0,
+                },
+            ],
+        })
+
+        validation = validate_match_draft(draft)
+
+        self.assertTrue(any("命中数不能大于出手数" in error for error in validation["errors"]))
+        self.assertTrue(any("得分" in error for error in validation["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -78,6 +78,9 @@ def sync_player_results_from_context(db: Session, task_id: str) -> int:
     associations = db.query(Association).filter(Association.taskId == task_id).all()
     synced = 0
     for assoc in associations:
+        # 单场技术统计可直接关联 track，不要求也不伪造旧球员库的 playerId。
+        if assoc.playerId is None:
+            continue
         prefix = f"player{assoc.trackId}"
         payload = {
             "trackPath": players_data.get(f"{prefix}_trajectory_img"),

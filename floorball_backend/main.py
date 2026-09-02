@@ -27,6 +27,7 @@ from crud.task_crud import delete_task, get_all_tasks, get_task, update_task
 from models.annotation import Annotation
 from models.association import Association
 from models.base import Base, engine, SessionLocal
+from models.match_stats import Match, MatchPlayerStat, MatchTeamStat
 from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save, generate_annotated_video
 from services.annotation_manager import AnnotationManager
@@ -39,6 +40,14 @@ from services.video_processor import generate_report_db, process_annotations, pr
 from services.camera_profile import list_camera_profiles
 from services.homography import calibration_quality, parse_calibration
 from services.camera_mode import normalize_camera_mode
+from services.match_stats import normalize_match_draft, parse_csv_bytes, validate_match_draft
+from services.match_stats_repository import (
+    create_match_from_draft,
+    match_to_dict,
+    player_stat_to_dict,
+    refresh_task_official_stats_in_reports,
+)
+from services.match_stats_vision import image_to_draft
 
 # 自动建表（仅首次运行时生效，不会覆盖已有表结构）
 Base.metadata.create_all(bind=engine)
@@ -68,6 +77,18 @@ def _ensure_task_coordinates_column():
             )
     except Exception as e:
         print(f"[WARN] skip tasks.cameraMode default backfill: {e}")
+
+    for statement, description in (
+        ("ALTER TABLE tasks ADD COLUMN matchId INT NULL", "tasks.matchId"),
+        ("ALTER TABLE associations ADD COLUMN matchPlayerStatId INT NULL", "associations.matchPlayerStatId"),
+        ("ALTER TABLE associations MODIFY COLUMN playerId INT NULL", "associations.playerId nullable"),
+    ):
+        try:
+            with engine.begin() as conn:
+                conn.exec_driver_sql(statement)
+                print(f"[OK] {description} ensured")
+        except Exception as e:
+            print(f"[INFO] {description} already present or cannot be changed: {e}")
 
 _ensure_task_coordinates_column()
 
@@ -102,6 +123,7 @@ async def upload_video(
         camera_id: Optional[str] = Form(None),  # 可选：固定机位棋盘格标定配置
         camera_mode: Optional[str] = Form(None),
         exclusion_zones: str = Form("[]"),  # 原始画面中的场外屏蔽多边形
+        match_id: Optional[int] = Form(None),
 ):
     try:
         camera_mode = normalize_camera_mode(camera_mode)
@@ -127,7 +149,7 @@ async def upload_video(
     contest_name = contest_name or task_id
 
     # 初始化任务状态
-    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name, camera_mode)
+    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name, camera_mode, match_id)
 
     # 启动后台任务处理视频
     background_tasks.add_task(
@@ -163,6 +185,104 @@ async def get_calibration_quality(calibration: dict = Body(...)):
         return calibration_quality(parse_calibration(json.dumps(calibration)))
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/matches/import-preview")
+async def import_match_preview(file: UploadFile = File(...)):
+    """解析比赛技术统计文件，仅返回草稿，绝不在该接口写库。"""
+    filename = (file.filename or "").lower()
+    content = await file.read()
+    try:
+        if filename.endswith(".csv"):
+            raw_draft = parse_csv_bytes(content)
+        elif filename.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            raw_draft = image_to_draft(content, file.content_type or "image/jpeg")
+        elif filename.endswith((".xlsx", ".xls")):
+            try:
+                import pandas as pd
+                rows = pd.read_excel(__import__("io").BytesIO(content)).fillna("").to_dict("records")
+            except Exception as exc:
+                raise ValueError(f"Excel 解析失败，请转存为 CSV 后导入：{exc}") from exc
+            raw_draft = {"playerStats": rows}
+        else:
+            raise ValueError("仅支持 CSV、Excel 和图片格式的比赛技术统计")
+        draft = normalize_match_draft(raw_draft)
+        validation = validate_match_draft(draft)
+        draft["warnings"] = list(dict.fromkeys([*draft.get("warnings", []), *validation["warnings"]]))
+        return {"draft": draft, "errors": validation["errors"]}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/matches")
+async def create_match(payload: dict = Body(...), db: Session = Depends(get_db)):
+    """确认用户校对后的草稿并写入结构化比赛数据。"""
+    draft = normalize_match_draft(payload)
+    validation = validate_match_draft(draft)
+    if validation["errors"]:
+        return JSONResponse(status_code=422, content={"errors": validation["errors"], "warnings": validation["warnings"]})
+    try:
+        match = create_match_from_draft(db, draft)
+        return {"match": match_to_dict(match), "warnings": validation["warnings"]}
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/matches")
+async def list_matches(db: Session = Depends(get_db)):
+    matches = db.query(Match).order_by(Match.matchId.desc()).all()
+    return {"matches": [match_to_dict(match) for match in matches]}
+
+
+@app.get("/api/matches/{match_id}/players")
+async def get_match_players(match_id: int, db: Session = Depends(get_db)):
+    match = db.query(Match).filter(Match.matchId == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    stats = db.query(MatchPlayerStat).filter(MatchPlayerStat.matchId == match_id).order_by(
+        MatchPlayerStat.teamName, MatchPlayerStat.jerseyNumber, MatchPlayerStat.playerName
+    ).all()
+    return {"match": match_to_dict(match), "players": [player_stat_to_dict(stat) for stat in stats]}
+
+
+@app.post("/api/task/{task_id}/match")
+async def set_task_match(task_id: str, payload: dict = Body(...), db: Session = Depends(get_db)):
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    match_id = payload.get("matchId")
+    if match_id is not None and not db.query(Match).filter(Match.matchId == match_id).first():
+        raise HTTPException(status_code=404, detail="Match not found")
+    task.matchId = match_id
+    db.commit()
+    return {"taskId": task_id, "matchId": task.matchId}
+
+
+@app.post("/api/task/{task_id}/track-match-player")
+async def associate_track_match_player(task_id: str, payload: dict = Body(...), db: Session = Depends(get_db)):
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if not task or not task.matchId:
+        raise HTTPException(status_code=400, detail="请先为该视频任务关联一场比赛")
+    track_id = payload.get("trackId")
+    stat_id = payload.get("matchPlayerStatId")
+    stat = db.query(MatchPlayerStat).filter(
+        MatchPlayerStat.id == stat_id, MatchPlayerStat.matchId == task.matchId
+    ).first()
+    if track_id is None or not stat:
+        raise HTTPException(status_code=422, detail="轨迹或本场球员统计无效")
+    association = db.query(Association).filter(
+        Association.taskId == task_id, Association.trackId == int(track_id)
+    ).first()
+    if association is None:
+        association = Association(taskId=task_id, trackId=int(track_id), playerId=None)
+        db.add(association)
+    association.matchPlayerStatId = stat.id
+    db.commit()
+    refresh_task_official_stats_in_reports(
+        db, task, settings.result_path("reports", task_id)
+    )
+    return {"taskId": task_id, "trackId": association.trackId, "matchPlayerStatId": association.matchPlayerStatId}
 
 @app.get("/api/status/{task_id}")
 async def get_status(task_id: str):
@@ -526,6 +646,15 @@ async def get_association_table(task_id: str, db: Session = Depends(get_db)):
     # 2. 取出该任务已有的关联
     associations = db.query(Association).filter(Association.taskId == task_id).all()
     track_to_player = {a.trackId: a.playerId for a in associations}
+    track_to_match_stat = {a.trackId: a.matchPlayerStatId for a in associations}
+    match_stat_map = {}
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if task and task.matchId:
+        match_stat_map = {
+            stat.id: stat for stat in db.query(MatchPlayerStat).filter(
+                MatchPlayerStat.matchId == task.matchId
+            ).all()
+        }
 
     # 3. 取出所有球员
     players = db.query(Player).all()
@@ -551,6 +680,7 @@ async def get_association_table(task_id: str, db: Session = Depends(get_db)):
     for ann in annotations:
         track_id_for_lookup = track_to_player.get(ann.trackId)
         matched_player = player_map.get(track_id_for_lookup) if track_id_for_lookup else None
+        matched_stat = match_stat_map.get(track_to_match_stat.get(ann.trackId))
 
         rows.append({
             "annotationId": ann.annotationId,
@@ -565,12 +695,16 @@ async def get_association_table(task_id: str, db: Session = Depends(get_db)):
             "matchedPlayerPhoto": matched_player["playerPhoto"] if matched_player else None,
             "matchedPlayerRole": matched_player["playerRole"] if matched_player else None,
             "isMatched": matched_player is not None,
+            "matchPlayerStatId": matched_stat.id if matched_stat else None,
+            "matchStatPlayerName": matched_stat.playerName if matched_stat else None,
+            "matchStatTeamName": matched_stat.teamName if matched_stat else None,
         })
 
     return {
         "task_id": task_id,
         "rows": rows,
         "all_players": list(player_map.values()),
+        "matchId": task.matchId if task else None,
     }
 
 

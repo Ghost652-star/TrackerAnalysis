@@ -46,6 +46,7 @@ def get_task(db: Session, task_id: str):
             "contestName": task.contestName,
             "taskTime": task.taskTime,
             "margin": task.margin,
+            "matchId": task.matchId,
             "coordinates": task.coordinates
         }
 
@@ -63,6 +64,7 @@ def get_all_tasks(db: Session):
             "contestName": task.contestName,
             "taskTime": task.taskTime,
             "margin": task.margin,
+            "matchId": task.matchId,
             "coordinates": task.coordinates
         }
         for task in tasks

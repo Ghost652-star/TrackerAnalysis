@@ -15,5 +15,7 @@ class Task(Base):
     taskTime = Column(String(100), default=None)
     margin = Column(Integer, default=None)
     cameraMode = Column(String(32), default="manual_keyframes")
+    # 可选关联一场已导入的官方比赛技术统计；旧任务保持为空。
+    matchId = Column(Integer, nullable=True, default=None)
     # keyframe calibration JSON can be large; must not be String(100)
     coordinates = Column(Text, default=None)
