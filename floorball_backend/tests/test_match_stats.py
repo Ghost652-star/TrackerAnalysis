@@ -161,11 +161,15 @@ class MatchStatsValidationTests(unittest.TestCase):
         })
         create_match_from_draft(session, draft)
         profile = session.query(Player).filter_by(playerName="甲", teamName="红队").one()
+        original_stat = session.query(MatchPlayerStat).filter_by(playerId=profile.playerId).one()
+        original_stat.nameNeedsReview = 1
+        session.commit()
 
-        update_player_profile(session, profile.playerId, "甲（已核对）", "红队")
+        update_player_profile(session, profile.playerId, "甲（已核对）", "红队", confirmed=True)
 
         self.assertEqual("甲（已核对）", session.query(Player).filter_by(playerId=profile.playerId).one().playerName)
         self.assertEqual(2, session.query(MatchPlayerStat).filter_by(playerId=profile.playerId).one().points)
+        self.assertEqual(0, session.query(MatchPlayerStat).filter_by(playerId=profile.playerId).one().nameNeedsReview)
         session.close()
 
     def test_deleting_one_match_keeps_profiles_used_by_another_match(self):
@@ -231,6 +235,41 @@ class MatchStatsValidationTests(unittest.TestCase):
         self.assertIn("球员：甲；球队：红队；得分：2；篮板：5", context)
         self.assertNotIn("球员：乙", context)
         self.assertIn("本场比分：红队 2 : 0 蓝队", context)
+        session.close()
+
+    def test_player_match_detail_keeps_video_results_separated_by_period_and_sums_completed_periods(self):
+        """单节热图不能被当成整场图；只有已完成并人工关联的节次可进入视频累计值。"""
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        session = sessionmaker(bind=engine)()
+        draft = normalize_match_draft({
+            "match": {"teamAName": "红队", "teamBName": "蓝队", "teamAScore": 2, "teamBScore": 0},
+            "playerStats": [
+                {"teamName": "红队", "playerName": "甲", "points": 2, "twoPt": "1/1", "threePt": "0/0", "freeThrow": "0/0"},
+                {"teamName": "蓝队", "playerName": "乙", "points": 0, "twoPt": "0/0", "threePt": "0/0", "freeThrow": "0/0"},
+            ],
+        })
+        match = create_match_from_draft(session, draft)
+        stat = session.query(MatchPlayerStat).filter_by(matchId=match.matchId, playerName="甲").one()
+        session.add_all([
+            Task(taskId="q1", videoPath="q1.mp4", status="completed", progress=100, matchId=match.matchId, period=1),
+            Task(taskId="q2", videoPath="q2.mp4", status="completed", progress=100, matchId=match.matchId, period=2),
+        ])
+        session.flush()
+        session.add_all([
+            Association(taskId="q1", trackId=7, playerId=stat.playerId, matchPlayerStatId=stat.id),
+            Association(taskId="q2", trackId=9, playerId=stat.playerId, matchPlayerStatId=stat.id),
+            PlayerResults(taskId="q1", playerId=stat.playerId, totalMovement=120.0, changeDirectionTimes=3, highIntensityRunningTime=8.0),
+            PlayerResults(taskId="q2", playerId=stat.playerId, totalMovement=80.0, changeDirectionTimes=2, highIntensityRunningTime=4.0),
+        ])
+        session.commit()
+
+        detail = match_stats_repository.get_player_match_center_detail(session, stat.playerId, match.matchId)
+
+        self.assertEqual([1, 2], [item["period"] for item in detail["game"]["videoPeriods"]])
+        self.assertEqual(200.0, detail["game"]["videoSummary"]["totalMovement"])
+        self.assertEqual(5, detail["game"]["videoSummary"]["changeDirectionTimes"])
+        self.assertEqual(12.0, detail["game"]["videoSummary"]["highIntensityRunningTime"])
         session.close()
 
     def test_models_keep_one_match_per_game_and_one_stat_row_per_player(self):

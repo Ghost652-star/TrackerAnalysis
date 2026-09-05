@@ -181,6 +181,8 @@ def _task_to_dict(task: Task) -> dict[str, Any]:
         "contestName": task.contestName or task.taskId,
         "status": task.status or "processing",
         "progress": task.progress or 0,
+        "period": task.period,
+        "periodLabel": f"第{task.period}节" if task.period in (1, 2, 3, 4) else "未指定片段",
     }
 
 
@@ -237,6 +239,35 @@ def _video_status(task_rows: list[dict[str, Any]], links: list[dict[str, Any]]) 
     return "none"
 
 
+def _video_periods_and_summary(links: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """保留每节视频的独立来源，只累计可安全相加的运动指标。"""
+    completed = [
+        link for link in links
+        if link["task"]["status"] == "completed" and link["result"] is not None
+    ]
+    completed.sort(key=lambda link: (
+        link["task"]["period"] is None,
+        link["task"]["period"] or 99,
+        link["task"]["taskId"],
+    ))
+    included_periods = sorted({link["task"]["period"] for link in completed if link["task"]["period"] is not None})
+    periods = [
+        {
+            **link,
+            "period": link["task"]["period"],
+            "periodLabel": link["task"]["periodLabel"],
+        }
+        for link in completed
+    ]
+    return periods, {
+        "completedTaskCount": len(completed),
+        "includedPeriods": included_periods,
+        "totalMovement": round(sum((link["result"]["totalMovement"] or 0) for link in completed), 2),
+        "changeDirectionTimes": sum((link["result"]["changeDirectionTimes"] or 0) for link in completed),
+        "highIntensityRunningTime": round(sum((link["result"]["highIntensityRunningTime"] or 0) for link in completed), 2),
+    }
+
+
 def get_match_center_list(db: Session) -> list[dict[str, Any]]:
     """赛事列表：比赛基本信息和视频分析整体状态。"""
     matches = db.query(Match).order_by(Match.matchDate.desc(), Match.matchId.desc()).all()
@@ -273,6 +304,7 @@ def get_match_center_detail(db: Session, match_id: int) -> dict[str, Any] | None
             "videoStatus": _video_status(tasks, links),
             "videoLinks": links,
         })
+        row["videoPeriods"], row["videoSummary"] = _video_periods_and_summary(links)
         player_rows.append(row)
     return {
         "match": match_to_dict(match),
@@ -344,7 +376,13 @@ def get_player_match_center_detail(db: Session, player_id: int, match_id: int) -
     return {"player": detail["player"], "summary": detail["summary"], "game": game}
 
 
-def update_player_profile(db: Session, player_id: int, player_name: str, team_name: str) -> Player | None:
+def update_player_profile(
+    db: Session,
+    player_id: int,
+    player_name: str,
+    team_name: str,
+    confirmed: bool = False,
+) -> Player | None:
     """修正全局球员档案，不改写任一场比赛的原始技术统计行。"""
     profile = db.query(Player).filter(Player.playerId == player_id).first()
     if profile is None:
@@ -354,6 +392,10 @@ def update_player_profile(db: Session, player_id: int, player_name: str, team_na
         raise ValueError("球员姓名不能为空")
     profile.playerName = normalized_name
     profile.teamName = (team_name or "").strip() or None
+    if confirmed:
+        db.query(MatchPlayerStat).filter(
+            MatchPlayerStat.playerId == player_id,
+        ).update({MatchPlayerStat.nameNeedsReview: 0}, synchronize_session=False)
     db.commit()
     db.refresh(profile)
     return profile

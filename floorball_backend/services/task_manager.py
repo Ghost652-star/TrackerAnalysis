@@ -35,6 +35,7 @@ class TaskManager:
         contest_name: str = None,
         camera_mode: str = "manual_keyframes",
         match_id: int | None = None,
+        period: int | None = None,
     ):
         """创建新任务：向数据库插入一条 Task 记录并在内存中注册"""
         db = SessionLocal()
@@ -52,6 +53,7 @@ class TaskManager:
                         margin=margin,
                         cameraMode=camera_mode,
                         matchId=match_id,
+                        period=period,
                         coordinates=coordinates)
         try:
             db.add(new_task)

@@ -17,5 +17,7 @@ class Task(Base):
     cameraMode = Column(String(32), default="manual_keyframes")
     # 可选关联一场已导入的官方比赛技术统计；旧任务保持为空。
     matchId = Column(Integer, nullable=True, default=None)
+    # 视频所属比赛节次：1-4；为空表示训练片段、加时或尚未指定。
+    period = Column(Integer, nullable=True, default=None)
     # keyframe calibration JSON can be large; must not be String(100)
     coordinates = Column(Text, default=None)

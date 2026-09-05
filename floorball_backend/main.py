@@ -89,6 +89,7 @@ def _ensure_task_coordinates_column():
 
     for statement, description in (
         ("ALTER TABLE tasks ADD COLUMN matchId INT NULL", "tasks.matchId"),
+        ("ALTER TABLE tasks ADD COLUMN period INT NULL", "tasks.period"),
         ("ALTER TABLE associations ADD COLUMN matchPlayerStatId INT NULL", "associations.matchPlayerStatId"),
         ("ALTER TABLE associations MODIFY COLUMN playerId INT NULL", "associations.playerId nullable"),
         ("ALTER TABLE players ADD COLUMN teamName VARCHAR(128) NULL", "players.teamName"),
@@ -174,11 +175,18 @@ async def upload_video(
         camera_mode: Optional[str] = Form(None),
         exclusion_zones: str = Form("[]"),  # 原始画面中的场外屏蔽多边形
         match_id: Optional[int] = Form(None),
+        period: Optional[int] = Form(None),
 ):
     try:
         camera_mode = normalize_camera_mode(camera_mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if period is not None and period not in (1, 2, 3, 4):
+        raise HTTPException(status_code=422, detail="比赛节次只能是第一至第四节")
+    if match_id is not None and period is None:
+        raise HTTPException(status_code=422, detail="关联赛事后请指定视频所属节次")
+    if match_id is not None and not db.query(Match).filter(Match.matchId == match_id).first():
+        raise HTTPException(status_code=404, detail="Match not found")
 
     # 生成唯一任务ID
     task_id = str(uuid.uuid4())
@@ -199,7 +207,7 @@ async def upload_video(
     contest_name = contest_name or task_id
 
     # 初始化任务状态
-    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name, camera_mode, match_id)
+    task_manager.create_task(task_id, video_path, margin, coordinates, contest_name, camera_mode, match_id, period)
 
     # 启动后台任务处理视频
     background_tasks.add_task(
@@ -335,12 +343,23 @@ async def edit_player_center(player_id: int, payload: dict = Body(...), db: Sess
             player_id,
             payload.get("playerName", ""),
             payload.get("teamName", ""),
+            bool(payload.get("confirmed", False)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if profile is None:
         raise HTTPException(status_code=404, detail="Player not found")
-    return {"playerId": profile.playerId, "playerName": profile.playerName, "teamName": profile.teamName or ""}
+    return {
+        "playerId": profile.playerId,
+        "playerName": profile.playerName,
+        "teamName": profile.teamName or "",
+        "nameNeedsReview": bool(
+            db.query(MatchPlayerStat.id).filter(
+                MatchPlayerStat.playerId == profile.playerId,
+                MatchPlayerStat.nameNeedsReview == 1,
+            ).first()
+        ),
+    }
 
 
 @app.get("/api/player-profiles/{player_id}/matches/{match_id}")
@@ -357,11 +376,17 @@ async def set_task_match(task_id: str, payload: dict = Body(...), db: Session = 
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     match_id = payload.get("matchId")
+    period = payload.get("period")
     if match_id is not None and not db.query(Match).filter(Match.matchId == match_id).first():
         raise HTTPException(status_code=404, detail="Match not found")
+    if period is not None and period not in (1, 2, 3, 4):
+        raise HTTPException(status_code=422, detail="比赛节次只能是第一至第四节")
+    if match_id is not None and period is None:
+        raise HTTPException(status_code=422, detail="关联赛事后请指定视频所属节次")
     task.matchId = match_id
+    task.period = period
     db.commit()
-    return {"taskId": task_id, "matchId": task.matchId}
+    return {"taskId": task_id, "matchId": task.matchId, "period": task.period}
 
 
 @app.post("/api/task/{task_id}/track-match-player")

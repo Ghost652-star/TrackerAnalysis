@@ -48,7 +48,7 @@ export async function fetchPlayerMatchCenterDetail(playerId: number, matchId: nu
   return response.json();
 }
 
-export async function updatePlayerProfile(playerId: number, payload: { playerName: string; teamName: string }) {
+export async function updatePlayerProfile(playerId: number, payload: { playerName: string; teamName: string; confirmed?: boolean }) {
   const response = await fetch(`/api/player-profiles/${playerId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

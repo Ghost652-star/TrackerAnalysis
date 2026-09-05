@@ -57,6 +57,15 @@
           {{ match.matchDate || '未填写日期' }} · {{ match.teamAName }} {{ match.teamAScore }} : {{ match.teamBScore }} {{ match.teamBName }}
         </a-select-option>
       </a-select>
+      <template v-if="selectedMatchId !== undefined">
+        <label>视频所属节次</label>
+        <a-select v-model:value="selectedPeriod" placeholder="请选择第一至第四节">
+          <a-select-option v-for="period in [1, 2, 3, 4]" :key="period" :value="period">
+            第{{ period }}节
+          </a-select-option>
+        </a-select>
+        <span class="field-hint">官方技术统计仍是整场数据；热图、轨迹和跑动指标会归属到所选节次。</span>
+      </template>
       <label>镜头标定配置（可选）</label>
       <a-select
         v-model:value="selectedCameraId"
@@ -141,6 +150,7 @@
   const calibrationQuality = ref<any>(null);
   const matches = ref<any[]>([]);
   const selectedMatchId = ref<number | undefined>();
+  const selectedPeriod = ref<number | undefined>();
 
   onMounted(async () => {
     try {
@@ -330,6 +340,10 @@
         );
         return { success: false, error: new Error('no keyframes') };
       }
+      if (selectedMatchId.value !== undefined && selectedPeriod.value === undefined) {
+        createMessage.warning('关联赛事后，请选择该视频所属的第一至第四节');
+        return { success: false, error: new Error('missing period') };
+      }
       item.status = UploadResultStatus.UPLOADING;
       const formData = new FormData();
       formData.append('video', item.file);
@@ -339,6 +353,7 @@
       formData.append('camera_mode', props.cameraMode);
       if (selectedMatchId.value !== undefined) {
         formData.append('match_id', String(selectedMatchId.value));
+        formData.append('period', String(selectedPeriod.value));
       }
       if (selectedCameraId.value) {
         formData.append('camera_id', selectedCameraId.value);
@@ -466,6 +481,11 @@
       label {
         color: rgb(0 0 0 / 85%);
       }
+    }
+
+    .field-hint {
+      color: rgb(0 0 0 / 45%);
+      font-size: 12px;
     }
 
     .calibration-quality {

@@ -9,7 +9,7 @@
     </a-card>
     <a-card class="mt-4" title="视频分析任务">
       <a-empty v-if="!detail.videoTasks.length" description="本场尚未关联视频分析任务" />
-      <a-list v-else :data-source="detail.videoTasks" size="small"><template #renderItem="{ item }"><a-list-item>{{ item.contestName }} <a-tag class="ml-2">{{ item.status }}</a-tag></a-list-item></template></a-list>
+      <a-list v-else :data-source="detail.videoTasks" size="small"><template #renderItem="{ item }"><a-list-item>{{ item.periodLabel }} · {{ item.contestName }} <a-tag class="ml-2">{{ item.status }}</a-tag></a-list-item></template></a-list>
     </a-card>
   </div>
   <a-spin v-else class="page-loading" />
