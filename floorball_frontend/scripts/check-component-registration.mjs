@@ -50,4 +50,10 @@ for (const fullPath of collectVueFiles(path.join(frontendRoot, 'src'))) {
   );
 }
 
+const viteConfig = read('vite.config.ts');
+assert(
+  viteConfig.includes("'/results':"),
+  '开发服务器必须将 /results 静态分析图片代理到后端，否则人工配对页的球员截图无法加载。',
+);
+
 console.log('Component registration checks passed.');
