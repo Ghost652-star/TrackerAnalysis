@@ -47,17 +47,16 @@
       :dragOptions="fileListDragOptions"
     />
     <div v-if="fileListRef && fileListRef.length > 0" class="camera-profile-picker">
-      <label>关联比赛（可选）</label>
+      <label>关联比赛（必选）</label>
       <a-select
         v-model:value="selectedMatchId"
-        allow-clear
-        placeholder="可稍后在人工校正中关联；选择后可把轨迹映射到该场技术统计"
+        placeholder="请选择本视频对应的已导入赛事"
       >
         <a-select-option v-for="match in matches" :key="match.matchId" :value="match.matchId">
           {{ match.matchDate || '未填写日期' }} · {{ match.teamAName }} {{ match.teamAScore }} : {{ match.teamBScore }} {{ match.teamBName }}
         </a-select-option>
       </a-select>
-      <template v-if="selectedMatchId !== undefined">
+      <div class="period-picker">
         <label>视频所属节次</label>
         <a-select v-model:value="selectedPeriod" placeholder="请选择第一至第四节">
           <a-select-option v-for="period in [1, 2, 3, 4]" :key="period" :value="period">
@@ -65,7 +64,7 @@
           </a-select-option>
         </a-select>
         <span class="field-hint">官方技术统计仍是整场数据；热图、轨迹和跑动指标会归属到所选节次。</span>
-      </template>
+      </div>
       <label>镜头标定配置（可选）</label>
       <a-select
         v-model:value="selectedCameraId"
@@ -118,7 +117,7 @@
 </template>
 <script lang="ts" setup>
   import { ref, toRefs, unref, computed, PropType, onBeforeUnmount, onMounted } from 'vue';
-  import { Upload, Alert } from 'ant-design-vue';
+  import { Upload, Alert, Select as ASelect, SelectOption as ASelectOption } from 'ant-design-vue';
   import { BasicModal, useModalInner } from '@/components/Modal';
   // hooks
   import { useUploadType } from '../hooks/useUpload';
@@ -340,9 +339,9 @@
         );
         return { success: false, error: new Error('no keyframes') };
       }
-      if (selectedMatchId.value !== undefined && selectedPeriod.value === undefined) {
-        createMessage.warning('关联赛事后，请选择该视频所属的第一至第四节');
-        return { success: false, error: new Error('missing period') };
+      if (selectedMatchId.value === undefined || selectedPeriod.value === undefined) {
+        createMessage.warning('请先选择本视频对应的赛事和第一至第四节');
+        return { success: false, error: new Error('missing match or period') };
       }
       item.status = UploadResultStatus.UPLOADING;
       const formData = new FormData();
@@ -351,10 +350,8 @@
       formData.append('margin', String(Math.round(borderWidth.value)));
       formData.append('exclusion_zones', JSON.stringify(exclusionZones.value));
       formData.append('camera_mode', props.cameraMode);
-      if (selectedMatchId.value !== undefined) {
-        formData.append('match_id', String(selectedMatchId.value));
-        formData.append('period', String(selectedPeriod.value));
-      }
+      formData.append('match_id', String(selectedMatchId.value));
+      formData.append('period', String(selectedPeriod.value));
       if (selectedCameraId.value) {
         formData.append('camera_id', selectedCameraId.value);
       }
@@ -363,6 +360,9 @@
         body: formData,
       });
       const res = await ret.json();
+      if (!ret.ok) {
+        throw new Error(res.detail || '上传失败');
+      }
       const { taskId } = res;
       emit('taskId', taskId);
       item.status = UploadResultStatus.SUCCESS;

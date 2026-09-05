@@ -108,7 +108,10 @@
 
   function isVideoAnalysisDone(status: string) {
     return (
-      status === 'completed' || status === 'generating_report' || status.startsWith('generating ')
+      status === 'awaiting_matching' ||
+      status === 'completed' ||
+      status === 'generating_report' ||
+      status.startsWith('generating ')
     );
   }
 
@@ -165,6 +168,12 @@
         updateProgressBar('cropping', 100);
         updateProgressBar('processing', 98);
         processingStage.value = '正在整理轨迹和场地坐标';
+        break;
+      case 'awaiting_matching':
+        updateProgressBar('addingBorders', 100);
+        updateProgressBar('cropping', 100);
+        updateProgressBar('processing', 100);
+        processingStage.value = '视频追踪完成，等待人工配对本场球员';
         break;
       default:
         break;

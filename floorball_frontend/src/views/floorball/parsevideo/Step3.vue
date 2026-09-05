@@ -1,485 +1,174 @@
 <template>
-  <div class="container" v-loading="loadingRef">
-    <ScrollXTransition>
-      <div class="box" v-show="showRect">
-        <ChooseAndMatch
-          :data="transformedNeedAnnotationData"
-          @image-selected="handleImageSelected"
-          @complete-update="updateTransformedNeedAnnotationData($event)"
-          ref="matchComponent"
-          :taskId="props.taskId"
-          :step="step"
-          :selectedTeam="choosedTeam"
-        />
-        <div :style="{ display: 'flex', justifyContent: 'center', marginTop: '20px' }">
-          <div v-if="step === 1">
-            <a-button
-              :style="{
-                margin: '5px',
-                backgroundColor: '#e57373',
-                borderColor: '#e57373',
-                marginBottom: '20px',
-                color: '#fff',
-              }"
-              type="primary"
-              @click="
-                () => {
-                  choosedTeam = 'Red';
-                  completeRole();
-                }
-              "
-              >提交红队为我方球队</a-button
-            >
-            <a-button
-              :style="{
-                margin: '5px',
-                backgroundColor: '#64b5f6',
-                borderColor: '#64b5f6',
-                marginBottom: '20px',
-                color: '#fff',
-              }"
-              type="primary"
-              @click="
-                () => {
-                  choosedTeam = 'Blue';
-                  completeRole();
-                }
-              "
-              >提交蓝队为我方球队</a-button
-            >
-          </div>
-          <div v-if="step === 2">
-            <a-button type="primary" @click="logSelection" :style="{ margin: '5px' }"
-              >确认匹配</a-button
-            >
-            <a-button type="primary" @click="complete" :style="{ margin: '5px' }"
-              >完成校正</a-button
-            >
-          </div>
+  <div v-loading="loading" class="matching-page">
+    <a-alert
+      type="info"
+      show-icon
+      :message="matchTitle"
+      description="先点击左侧一张视频识别图片，再点击右侧本场对应球员，最后点击“确认配对”。Track ID 只属于本次视频任务，不会写入球员档案。"
+    />
+
+    <div class="matching-columns">
+      <section class="panel">
+        <h3>视频识别出的球员</h3>
+        <p class="panel-hint">选择一张图片</p>
+        <div class="track-grid">
+          <button
+            v-for="track in tracks"
+            :key="track.trackId"
+            class="track-card"
+            :class="{ selected: selectedTrackId === track.trackId, matched: track.matchPlayerStatId }"
+            @click="selectedTrackId = track.trackId"
+          >
+            <img :src="track.trackImage" :alt="`Track ${track.trackId}`" />
+            <span>{{ track.matchPlayerStatId ? '已配对' : '未配对' }}</span>
+          </button>
         </div>
-      </div>
-    </ScrollXTransition>
-    <MatchStatAssociation :task-id="props.taskId" />
-    <ScrollXTransition>
-      <div class="box" v-show="showPlayerTable">
-        <playerTable
-          :columns="customColumns"
-          :match-id="rect"
-          @player-selected="handlePlayerSelected"
-          ref="tableRef"
-          :taskId="props.taskId"
-        />
-      </div>
-    </ScrollXTransition>
+      </section>
+
+      <section class="panel">
+        <h3>本场比赛球员</h3>
+        <p class="panel-hint">选择对应的真实球员</p>
+        <div class="player-list">
+          <button
+            v-for="player in players"
+            :key="player.id"
+            class="player-row"
+            :class="{ selected: selectedPlayerStatId === player.id }"
+            :disabled="isOccupied(player.id) && selectedPlayerStatId !== player.id"
+            @click="selectedPlayerStatId = player.id"
+          >
+            <span>{{ player.teamName }} · #{{ player.jerseyNumber || '-' }} {{ player.playerName || '未命名球员' }}</span>
+            <span>{{ player.points }} 分</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div class="actions">
+      <a-button type="primary" :disabled="!selectedTrackId || !selectedPlayerStatId" @click="confirmMatch">
+        确认配对
+      </a-button>
+      <a-button :disabled="!selectedTrackId || !selectedTrack?.matchPlayerStatId" @click="cancelMatch">
+        取消当前配对
+      </a-button>
+      <a-button type="primary" danger :loading="finalizing" @click="finalize">
+        配对完成，生成报告
+      </a-button>
+    </div>
   </div>
 </template>
 
 <script lang="ts" setup>
-  /**
-   * Step3：人工校正步骤（可选）
-   * 1. 从 KMeans 聚类结果加载队伍分组 → 支持手动调整为红队/蓝队/忽略。
-   * 2. 选择队伍后提交 → 触发 complete_annotation + need_association_database
-   * 3. 将 track_id 与球员数据库中的 player_id 匹配 → 完成球员身份关联
-   */
-  import { defineProps, defineEmits, onMounted, h, ref } from 'vue';
-  import { BasicColumn } from '@/components/Table';
+  import { computed, onMounted, ref } from 'vue';
   import { useMessage } from '@/hooks/web/useMessage';
-  import { ScrollXTransition } from '@/components/Transition/index';
-  import playerTable from '@/views/floorball/dataset/playerTable.vue';
-  import ChooseAndMatch from '@/views/floorball/match/ChooseAndMatch.vue';
-  import defaultImage from '@/assets/images/defaultPlayerPhoto.jpg';
-  import { Loading, useLoading } from '@/components/Loading';
-  import { getResultUrlPath } from '@/utils/resultUrl';
-  import MatchStatAssociation from './MatchStatAssociation.vue';
 
+  const props = defineProps<{ taskId: string }>();
+  const emit = defineEmits(['next']);
   const { createMessage } = useMessage();
-  // track_id → 角色名称的映射（用于跨分组修改角色后维持一致性）
-  const trackIdtoRoleDict = ref<Record<number, string>>({});
-  const showRect = ref(true);
-  const showPlayerTable = ref(false);
-  const rect = ref(null);
-  const playerId = ref(null);
-  const matchComponent = ref(null);
-  const tableRef = ref(null);
-  const transformedNeedAnnotationData = ref(null);
-  const step = ref(1);
-  const wrapEl = ref<ElRef>(null);
-  const loadingRef = ref(false);
-  const choosedTeam = ref('Red');
+  const loading = ref(false);
+  const finalizing = ref(false);
+  const match = ref<any>(null);
+  const period = ref<number | null>(null);
+  const tracks = ref<any[]>([]);
+  const players = ref<any[]>([]);
+  const selectedTrackId = ref<number | null>(null);
+  const selectedPlayerStatId = ref<number | null>(null);
 
-  const props = defineProps({
-    taskId: {
-      type: String,
-      default: '',
-    },
+  const matchTitle = computed(() => {
+    if (!match.value) return '正在读取赛事与球员名单';
+    return `${match.value.teamAName} ${match.value.teamAScore} : ${match.value.teamBScore} ${match.value.teamBName} · 第${period.value}节`;
   });
+  const selectedTrack = computed(() => tracks.value.find((item) => item.trackId === selectedTrackId.value));
 
-  const emit = defineEmits(['redo', 'next']);
-
-  const [openWrapLoading, closeWrapLoading] = useLoading({
-    target: wrapEl,
-    props: {
-      tip: '加载中...',
-      absolute: true,
-    },
-  });
-
-  // 动画开始
-  function start() {
-    loadingRef.value = true;
-    console.log('开始加载');
-    showRect.value = false;
-    showPlayerTable.value = false; // 先隐藏 playerTable
-    step.value = 2;
-  }
-
-  // 提交角色校正结果：先更新 ignore 项，再触发 complete_annotation 和 need_association_database
-  async function completeRole() {
-    console.log('step:', step.value);
-    console.log('choosedTeam:', choosedTeam.value);
-    if (step.value === 1) {
-      try {
-        await updateIgnore();
-        start();
-        await fetch(`/api/task/${props.taskId}/complete_annotation`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        });
-
-        const formData = new FormData();
-        formData.append('target_team', choosedTeam.value);
-        const response = await fetch(`/api/task/${props.taskId}/need_association_database`, {
-          method: 'POST',
-          body: formData,
-        });
-        const data = await response.json();
-        console.log('Match Data: ', data);
-        transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
-          data.unassigned_roles,
-        );
-        showPlayerTable.value = true;
-        showRect.value = true;
-        loadingRef.value = false;
-      } catch (e) {
-        console.error('completeRole failed:', e);
-        createMessage.error('提交失败，请重试');
-        loadingRef.value = false;
-      }
-    } else if (step.value === 2) {
-      complete();
-    }
-  }
-
-  // 球员数据库表格结构
-  const customColumns: BasicColumn[] = [
-    {
-      title: '赛场照片',
-      dataIndex: 'playerPhoto',
-      width: 80,
-      sorter: false,
-      customRender: ({ record }) => {
-        const imageUrl = record.playerPhoto?.trim() ? record.playerPhoto : defaultImage;
-        return h('img', {
-          src: imageUrl,
-          alt: 'Player Photo',
-          style: 'width: 50px; height: 50px; border-radius: 5px; object-fit: cover;',
-        });
-      },
-    },
-    { title: '名称', dataIndex: 'playerName', width: 150, editRow: true, sorter: true },
-  ];
-
-  // match 组件选中事件
-  const handleImageSelected = (rectangle) => {
-    console.log('父组件接收到选中的 track_id:', rectangle);
-    rect.value = rectangle[0];
-  };
-
-  // playerTable 组件选中事件
-  const handlePlayerSelected = (id) => {
-    console.log('父组件接收到选中的 playerId:', id);
-    playerId.value = id;
-  };
-
-  // 提交匹配相关数据
-  async function matchRelatedData(track_id, player_id) {
-    const formData = new FormData();
-    formData.append('track_id', track_id);
-    formData.append('player_id', player_id);
-    await fetch(`/api/task/${props.taskId}/associate_database`, {
-      method: 'POST',
-      body: formData, // 使用 FormData 发送数据
-    });
-    return;
-  }
-
-  // 匹配逻辑验证
-  const logSelection = () => {
-    playerId.value = tableRef.value.getSelectedPlayerId();
-    if (playerId.value == 0) {
-      createMessage.error('请在数据库中选择一个球员');
-      return;
-    } else if (playerId.value == -1) {
-      createMessage.error('数据库中最多只能选择一个球员');
-      return;
-    }
-    matchRelatedData(rect.value.track_id, playerId.value);
-    console.log('选中的 Match ID:', rect.value, '选中的 Player ID:', playerId.value);
-    createMessage.success('匹配成功');
-  };
-
-  async function updateAnnotation(key, action, assigned_track_id, role) {
-    const url = `/api/task/${props.taskId}/annotations/${key}`;
-    const params = {
-      action: action,
-      assigned_track_id: assigned_track_id,
-      role: role,
-    };
-
-    try {
-      await fetch(url, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json', // 指定 JSON 类型
-        },
-        body: JSON.stringify(params), // 转换为 JSON 字符串
-      });
-    } catch (error) {
-      console.error('Error:', error);
-    }
-  }
-
-  async function updateIgnore() {
-    console.log('updateIgnore', transformedNeedAnnotationData.value);
-    const ignoreGroup = transformedNeedAnnotationData.value.find(
-      (group) => group.name === 'Ignore',
+  function isOccupied(statId: number) {
+    return tracks.value.some(
+      (track) => track.matchPlayerStatId === statId && track.trackId !== selectedTrackId.value,
     );
-    if (!ignoreGroup) return;
-    for (const rect of ignoreGroup.rectangles) {
-      await updateAnnotation(rect.annoKey, 'ignore', -1, '');
-    }
   }
 
-  // 完成校正：调用 complete_association 更新轨迹文件中的 track_id → player_id 映射
-  async function complete() {
-    await fetch(`/api/task/${props.taskId}/complete_association`, {
-      method: 'POST',
-    });
-    createMessage.success('校正完成！');
-    emit('next');
-    return;
-  }
-
-  // 获取需要关联的数据
-  async function getNeedAssoData(taskId: string): Promise<any> {
+  async function load() {
+    loading.value = true;
     try {
-      const response = await fetch(`/api/task/${taskId}/need_association_database`, {
-        method: 'GET',
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to fetch match data: ${response.statusText}`);
-      }
+      const response = await fetch(`/api/task/${props.taskId}/matching`);
       const data = await response.json();
-      console.log('Match Data: ', data);
-      return data;
-    } catch (error) {
-      console.error('Error fetching match data:', error);
-      throw error; // 让调用方知道请求失败
+      if (!response.ok) throw new Error(data.detail || '读取配对数据失败');
+      match.value = data.match;
+      period.value = data.period;
+      tracks.value = data.tracks || [];
+      players.value = data.players || [];
+      selectedTrackId.value = tracks.value[0]?.trackId ?? null;
+      selectedPlayerStatId.value = null;
+    } catch (error: any) {
+      createMessage.error(error?.message || '读取配对数据失败');
+    } finally {
+      loading.value = false;
     }
   }
 
-  interface Annotation {
-    track_id: number;
-    role_predict: string;
-  }
-
-  // 在这里获取**需要标注的所有项**，其中包括了role_predict，按照其值进行初步分类，并支持手动校正
-  async function extractTrackRoles(taskId: string): Promise<Record<number, string>> {
-    return data;
-  }
-
-  // 角色按队伍预分配
-  function determineTeamName(role: string): string {
-    if (role.includes('Red')) return 'Red Team';
-    if (role.includes('Blue')) return 'Blue Team';
-    return 'Ignore';
-  }
-
-  // 获取图片文件，用于展示
-  async function getImageFile(filename: string): Promise<File | null> {
-    console.log('Fetching image:', getResultUrlPath(filename));
-    try {
-      const response = await fetch(getResultUrlPath(filename));
-      if (!response.ok) throw new Error('Failed to fetch image');
-      const blob = await response.blob();
-      return new File([blob], filename, { type: blob.type });
-    } catch (error) {
-      console.error('Error fetching image: ', error);
-      return null;
-    }
-  }
-
-  async function transformTrackIdToRoleToRect(trackIdtoRole) {
-    let transformedData = [];
-    for (const t2rKey in trackIdtoRole) {
-      const t2r = trackIdtoRole[t2rKey];
-      let rolePredict = 'Unassigned';
-      if (t2r.role_predict) {
-        rolePredict = t2r.role_predict;
-        trackIdtoRoleDict[t2r.track_id] = t2r.role_predict;
-      } else {
-        rolePredict = trackIdtoRoleDict[t2r.track_id] || 'Unassigned';
-      }
-      const teamName = determineTeamName(rolePredict);
-      const imgPath = getResultUrlPath(t2r.target_image_path);
-      let name = '未匹配';
-      if (t2r.predict_player_id) {
-        const response = await fetch(`/api/playerdata/${t2r.predict_player_id}`);
-        const playerInfo = await response.json(); // 解析 JSON 数据
-        name = playerInfo.playerName;
-      } else {
-        name = '未匹配';
-      }
-      let rectangle = {
-        imgPath,
-        track_id: t2r.track_id,
-        predictPlayerId: t2r.predict_player_id,
-        role: rolePredict,
-        playerName: name,
-        annoKey: t2rKey,
-      };
-      let team = transformedData.find((team) => team.name === teamName);
-      if (!team) {
-        team = { name: teamName, rectangles: [] };
-        transformedData.push(team);
-      }
-      team.rectangles.push(rectangle);
-    }
-    console.log('transformedData:', transformedData);
-    return transformedData;
-  }
-
-  async function transformMatchData(matchData: any, trackIdtoRole: Record<number, string>) {
-    let transformedData: { name: string; rectangles: any[] }[] = [];
-
-    for (const role of matchData.unassigned_roles) {
-      const rolePredict = trackIdtoRole[role.track_id] || 'Unassigned';
-      const teamName = determineTeamName(rolePredict);
-
-      const imgPath = getResultUrlPath(role.target_image_path);
-      const response = await fetch(`/api/playerdata/${role.predict_player_id}`);
-      const playerInfo = await response.json(); // 解析 JSON 数据
-      let rectangle = {
-        imgPath,
-        track_id: role.track_id,
-        predictPlayerId: role.predict_player_id,
-        role: rolePredict,
-        playerName: playerInfo.playerName,
-      };
-      let team = transformedData.find((team) => team.name === teamName);
-      if (!team) {
-        team = { name: teamName, rectangles: [] };
-        transformedData.push(team);
-      }
-      team.rectangles.push(rectangle);
-    }
-    return transformedData;
-  }
-
-  const matchData = ref<any[]>([]);
-
-  function updateTransformedNeedAnnotationData(event) {
-    console.log('event: ', event);
-    updateRoleAndGroup(rect.value, event);
-  }
-
-  function updateRoleAndGroup(selectedRect, event) {
-    if (!selectedRect) return;
-
-    // 事件与新的 role 对应关系
-    const roleMap = {
-      '11': { role: 'Red Player', group: 'Red Team' },
-      '21': { role: 'Blue Player', group: 'Blue Team' },
-      ignore: { role: 'Ignore', group: 'Ignore' },
-    };
-
-    const newRoleData = roleMap[event];
-    if (!newRoleData) return; // 事件无效则不修改
-
-    const { track_id, annoKey } = selectedRect;
-
-    let foundRect = null;
-    let oldGroupIndex = -1;
-    let rectIndex = -1;
-
-    // 遍历找到当前 track_id 所在的分组
-    transformedNeedAnnotationData.value.forEach((group, groupIndex) => {
-      group.rectangles.forEach((rect, index) => {
-        if (rect.track_id === track_id) {
-          foundRect = rect;
-          oldGroupIndex = groupIndex;
-          rectIndex = index;
-        }
-      });
+  async function confirmMatch() {
+    if (!selectedTrackId.value || !selectedPlayerStatId.value) return;
+    const response = await fetch(`/api/task/${props.taskId}/track-match-player`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trackId: selectedTrackId.value, matchPlayerStatId: selectedPlayerStatId.value }),
     });
-
-    rect.value = null;
-
-    if (!foundRect || oldGroupIndex === -1 || rectIndex === -1) return;
-
-    // 更新角色信息
-    foundRect.role = newRoleData.role;
-    foundRect.playerName = newRoleData.role;
-    trackIdtoRoleDict[track_id] = newRoleData.role;
-
-    // 如果新分组与旧分组相同，则只修改 role
-    if (transformedNeedAnnotationData.value[oldGroupIndex].name === newRoleData.group) {
+    const data = await response.json();
+    if (!response.ok) {
+      createMessage.error(data.detail || '配对失败');
       return;
     }
+    const track = tracks.value.find((item) => item.trackId === selectedTrackId.value);
+    if (track) track.matchPlayerStatId = selectedPlayerStatId.value;
+    createMessage.success('配对已保存');
+    selectedPlayerStatId.value = null;
+  }
 
-    // 从原分组移除
-    transformedNeedAnnotationData.value[oldGroupIndex].rectangles.splice(rectIndex, 1);
+  async function cancelMatch() {
+    if (!selectedTrackId.value) return;
+    const response = await fetch(`/api/task/${props.taskId}/association/${selectedTrackId.value}`, { method: 'DELETE' });
+    if (!response.ok) {
+      createMessage.error('取消配对失败');
+      return;
+    }
+    const track = tracks.value.find((item) => item.trackId === selectedTrackId.value);
+    if (track) track.matchPlayerStatId = null;
+    createMessage.success('已取消配对');
+  }
 
-    // 将其添加到新分组
-    let newGroup = transformedNeedAnnotationData.value.find(
-      (group) => group.name === newRoleData.group,
-    );
-    if (newGroup) {
-      newGroup.rectangles.push(foundRect);
-    } else {
-      // 若新分组不存在，则创建
-      transformedNeedAnnotationData.value.push({
-        name: newRoleData.group,
-        rectangles: [foundRect],
-      });
+  async function finalize() {
+    finalizing.value = true;
+    try {
+      const response = await fetch(`/api/task/${props.taskId}/finalize-matching`, { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '无法启动报告生成');
+      createMessage.success('已开始生成已配对球员的报告');
+      emit('next');
+    } catch (error: any) {
+      createMessage.error(error?.message || '无法启动报告生成');
+    } finally {
+      finalizing.value = false;
     }
   }
 
-  onMounted(async () => {
-    const response = await fetch(`/api/task/${props.taskId}/annotations`);
-    const needAnnotationData = await response.json();
-    transformedNeedAnnotationData.value = await transformTrackIdToRoleToRect(
-      needAnnotationData.annotations,
-    );
-    // const data = await getMatchData(props.taskId);
-    // console.log('Match Data:', data);
-    // matchData.value = await transformMatchData(data, trackIdtoRole.value);
-    // console.log('Transformed Match Data:', matchData.value);
-  });
+  onMounted(load);
 </script>
 
-<style scoped>
-  .container {
-    display: flex;
-    gap: 16px; /* 控制两个组件之间的间距 */
-    width: 100%;
-  }
-
-  .box {
-    display: flex;
-    flex: 1; /* 让两个组件各占 50% */
-    flex-direction: column; /* 让子元素正确填充 */
-    min-width: 0; /* 防止溢出 */
-    overflow: hidden; /* 避免组件过宽时超出 */
-  }
+<style lang="less" scoped>
+  .matching-page { display: grid; gap: 16px; max-width: 1280px; margin: 0 auto; }
+  .matching-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 0.9fr); gap: 16px; }
+  .panel { min-height: 500px; padding: 16px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+  h3 { margin: 0; font-size: 16px; }
+  .panel-hint { margin: 6px 0 12px; color: rgb(0 0 0 / 45%); font-size: 13px; }
+  .track-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+  .track-card, .player-row { border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; cursor: pointer; }
+  .track-card { padding: 6px; text-align: left; }
+  .track-card img { display: block; width: 100%; height: 150px; object-fit: cover; background: #f3f4f6; }
+  .track-card span { display: block; margin-top: 6px; text-align: center; font-size: 12px; }
+  .track-card.selected, .player-row.selected { border-color: #1677ff; box-shadow: 0 0 0 2px rgb(22 119 255 / 15%); }
+  .track-card.matched { border-color: #52c41a; }
+  .player-list { display: grid; gap: 8px; }
+  .player-row { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; text-align: left; }
+  .player-row:disabled { cursor: not-allowed; color: rgb(0 0 0 / 25%); background: #fafafa; }
+  .actions { display: flex; justify-content: center; gap: 12px; }
+  @media (max-width: 900px) { .matching-columns { grid-template-columns: 1fr; } }
 </style>

@@ -23,6 +23,7 @@
     "build:docker": "vite build --mode docker",
     "build:no-cache": "pnpm store prune && npm run build",
     "build:test": "cross-env NODE_OPTIONS=--max-old-space-size=8192 pnpm vite build --mode test",
+    "check:components": "node scripts/check-component-registration.mjs",
     "commit": "czg",
     "dev": "pnpm vite",
     "preinstall": "npx only-allow pnpm",

@@ -130,6 +130,7 @@
 
   function isVideoAnalysisDone(status: string) {
     return (
+      status === 'awaiting_matching' ||
       status === 'completed' ||
       status === 'generating_report' ||
       status.startsWith('generating ')

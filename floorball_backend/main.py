@@ -28,6 +28,7 @@ from models.annotation import Annotation
 from models.association import Association
 from models.base import Base, engine, SessionLocal
 from models.match_stats import Match, MatchPlayerStat, MatchTeamStat
+from models.need_annotation import NeedAnnotation
 from models.player import Player
 from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import clean_filter_fill_save, generate_annotated_video
@@ -41,6 +42,7 @@ from services.video_processor import generate_report_db, process_annotations, pr
 from services.camera_profile import list_camera_profiles
 from services.homography import calibration_quality, parse_calibration
 from services.camera_mode import normalize_camera_mode
+from services.matching_candidates import select_matching_candidates
 from services.match_stats import normalize_match_draft, parse_csv_bytes, validate_match_draft
 from services.match_stats_repository import (
     create_match_from_draft,
@@ -174,18 +176,17 @@ async def upload_video(
         camera_id: Optional[str] = Form(None),  # 可选：固定机位棋盘格标定配置
         camera_mode: Optional[str] = Form(None),
         exclusion_zones: str = Form("[]"),  # 原始画面中的场外屏蔽多边形
-        match_id: Optional[int] = Form(None),
-        period: Optional[int] = Form(None),
+        match_id: int = Form(...),
+        period: int = Form(...),
+        db: Session = Depends(get_db),
 ):
     try:
         camera_mode = normalize_camera_mode(camera_mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if period is not None and period not in (1, 2, 3, 4):
+    if period not in (1, 2, 3, 4):
         raise HTTPException(status_code=422, detail="比赛节次只能是第一至第四节")
-    if match_id is not None and period is None:
-        raise HTTPException(status_code=422, detail="关联赛事后请指定视频所属节次")
-    if match_id is not None and not db.query(Match).filter(Match.matchId == match_id).first():
+    if not db.query(Match).filter(Match.matchId == match_id).first():
         raise HTTPException(status_code=404, detail="Match not found")
 
     # 生成唯一任务ID
@@ -322,6 +323,73 @@ async def get_match_players(match_id: int, db: Session = Depends(get_db)):
     return {"match": match_to_dict(match), "players": [player_stat_to_dict(stat) for stat in stats]}
 
 
+def _count_track_frames(task_id: str) -> dict[int, int]:
+    """Count tracker rows per ID without persisting any image or binary data."""
+    path = settings.result_path("data", task_id, "cropped_anno_filled.txt")
+    counts: dict[int, int] = {}
+    if not os.path.exists(path):
+        return counts
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            columns = line.strip().split(",")
+            if len(columns) < 2:
+                continue
+            try:
+                track_id = int(float(columns[1]))
+            except ValueError:
+                continue
+            counts[track_id] = counts.get(track_id, 0) + 1
+    return counts
+
+
+def _result_static_url(path: str | None) -> str:
+    """Convert a local result file into the existing /results static URL."""
+    if not path:
+        return ""
+    normalized = path.replace("\\", "/")
+    marker = "/results/"
+    return "/results/" + normalized.split(marker, 1)[1] if marker in normalized else path
+
+
+@app.get("/api/task/{task_id}/matching")
+async def get_task_matching(task_id: str, db: Session = Depends(get_db)):
+    """Return the simple left-track / right-roster data for one selected match period."""
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.matchId is None or task.period not in (1, 2, 3, 4):
+        raise HTTPException(status_code=400, detail="该任务缺少赛事或节次，无法进行球员配对")
+
+    match = db.query(Match).filter(Match.matchId == task.matchId).first()
+    stats = db.query(MatchPlayerStat).filter(
+        MatchPlayerStat.matchId == task.matchId
+    ).order_by(MatchPlayerStat.teamName, MatchPlayerStat.jerseyNumber, MatchPlayerStat.playerName).all()
+    if match is None or not stats:
+        raise HTTPException(status_code=404, detail="未找到该场比赛的球员名单")
+
+    # Cluster once, then take one crop for every Track.  The selector keeps at
+    # most as many tracks as the official roster, avoiding a wall of fragments.
+    cluster_role_from_db(db, task_id)
+    annotations = db.query(NeedAnnotation).filter(
+        NeedAnnotation.taskId == task_id
+    ).order_by(NeedAnnotation.frameId, NeedAnnotation.annotationId).all()
+    candidates = select_matching_candidates(annotations, _count_track_frames(task_id), len(stats))
+    associations = db.query(Association).filter(Association.taskId == task_id).all()
+    associations_by_track = {association.trackId: association for association in associations}
+    for candidate in candidates:
+        association = associations_by_track.get(candidate["trackId"])
+        candidate["trackImage"] = _result_static_url(candidate["trackImage"])
+        candidate["matchPlayerStatId"] = association.matchPlayerStatId if association else None
+
+    return {
+        "taskId": task_id,
+        "match": match_to_dict(match),
+        "period": task.period,
+        "tracks": candidates,
+        "players": [player_stat_to_dict(stat) for stat in stats],
+    }
+
+
 @app.get("/api/player-profiles")
 async def get_players_center(db: Session = Depends(get_db)):
     return {"players": get_player_center_list(db)}
@@ -401,6 +469,13 @@ async def associate_track_match_player(task_id: str, payload: dict = Body(...), 
     ).first()
     if track_id is None or not stat:
         raise HTTPException(status_code=422, detail="轨迹或本场球员统计无效")
+    occupied = db.query(Association).filter(
+        Association.taskId == task_id,
+        Association.matchPlayerStatId == stat.id,
+        Association.trackId != int(track_id),
+    ).first()
+    if occupied:
+        raise HTTPException(status_code=409, detail="该球员已配对到左侧另一张视频图片，请先取消原配对")
     association = db.query(Association).filter(
         Association.taskId == task_id, Association.trackId == int(track_id)
     ).first()
@@ -410,11 +485,33 @@ async def associate_track_match_player(task_id: str, payload: dict = Body(...), 
     association.matchPlayerStatId = stat.id
     association.playerId = stat.playerId
     db.commit()
-    sync_player_results_from_context(db, task_id)
-    refresh_task_official_stats_in_reports(
-        db, task, settings.result_path("reports", task_id)
-    )
     return {"taskId": task_id, "trackId": association.trackId, "matchPlayerStatId": association.matchPlayerStatId}
+
+
+@app.post("/api/task/{task_id}/finalize-matching")
+async def finalize_task_matching(task_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Start reporting only after real players have been paired to this task's tracks."""
+    task = db.query(Task).filter(Task.taskId == task_id).first()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.matchId is None or task.period not in (1, 2, 3, 4):
+        raise HTTPException(status_code=400, detail="请先选择赛事和视频所属节次")
+    if not db.query(Association).filter(
+        Association.taskId == task_id,
+        Association.matchPlayerStatId.isnot(None),
+    ).first():
+        raise HTTPException(status_code=422, detail="请至少完成一组左侧视频图片与右侧本场球员的配对")
+    if task.status == "generating_report":
+        return {"taskId": task_id, "status": task.status}
+
+    task.status = "generating_report"
+    task.progress = 0
+    db.commit()
+    if task_id in task_manager.tasks:
+        task_manager.tasks[task_id]["status"] = "generating_report"
+        task_manager.tasks[task_id]["progress"] = 0.0
+    background_tasks.add_task(generate_report_db, task_id)
+    return {"taskId": task_id, "status": "generating_report"}
 
 @app.get("/api/status/{task_id}")
 async def get_status(task_id: str):
@@ -635,7 +732,7 @@ def upload_annotation(
 
 @app.post("/api/task/{task_id}/complete_annotation")
 async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
-    """标注完成后的后处理管线：清理轨迹 → 填充数据 → 生成标注视频 → 异步生成分析报告"""
+    """兼容旧接口：仅整理轨迹，报告必须由配对确认接口显式启动。"""
     """
     标注完成后，处理 cropped_anno.txt 并生成 cleaned 和 filled 文件。
     """
@@ -645,21 +742,19 @@ async def complete_annotation(task_id: str, background_tasks: BackgroundTasks):
         # 生成视频
         video_path = settings.result_path("videos", task_id, "bordered_video.mp4")
         background_tasks.add_task(generate_annotated_video, task_id, video_path)
-        # generate_need_association_database(task_id, settings.BASE_DIR)
-        # 生成报告
-        # 将 `generate_report` 任务放到后台执行，不阻塞 API
         db = SessionLocal()
         try:
             task = db.query(Task).filter(Task.taskId == task_id).first()
             if task:
-                task.status = "generating_report"
+                task.status = "awaiting_matching"
+                task.progress = 100
                 db.commit()
         finally:
             db.close()
         if task_id in task_manager.tasks:
-            task_manager.tasks[task_id]["status"] = "generating_report"
-        background_tasks.add_task(generate_report_db, task_id)
-        return {"message": "Annotation processing started, report generation is running in background."}
+            task_manager.tasks[task_id]["status"] = "awaiting_matching"
+            task_manager.tasks[task_id]["progress"] = 100.0
+        return {"message": "Annotation processing completed. Please match video tracks to this match's players."}
 
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))

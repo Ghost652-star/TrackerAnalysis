@@ -18,7 +18,9 @@ from tqdm import tqdm
 from config import settings
 from crud.player_results_crud import sync_player_results_from_context
 from models.annotation import Annotation
+from models.association import Association
 from models.base import SessionLocal
+from models.need_annotation import NeedAnnotation
 from models.task import Task
 from mot_model.deploy.pptracking.python.mot_jde_infer import run_mot_jde_inference
 from mot_model.parse_data import get_video_info, init, process_role_data
@@ -35,6 +37,7 @@ from services.camera_motion import CameraMotionTracker
 from services.camera_profile import load_camera_profile, make_undistort_maps, undistort_points
 from services.task_manager import task_manager
 from services.match_stats_repository import build_task_official_stats_context, refresh_task_official_stats_in_reports
+from services.player_artifacts import write_player_artifact_manifest
 
 
 
@@ -641,7 +644,9 @@ class ProcessVideoTools():
         task_manager.update_progress(self.task_id, 0, 1, "postprocessing")
         self.data = self.read_txt_by_line(f'{self.data_storage_path}/cropped_anno_filled.txt')
 
-        task_manager.complete_task(self.task_id, self.report_storage_path)
+        # Tracking is complete, but the real player identity still needs a
+        # user decision.  Do not generate reports from volatile Track IDs.
+        task_manager.update_progress(self.task_id, 1, 1, "awaiting_matching")
 
 
     def generate_report(self):
@@ -670,20 +675,30 @@ class ProcessVideoTools():
         video_name = self.task_id
         data, video_info, field, output_dir = init(video_name_input=video_name, field_size=(28, 15), _video_path='')
         print('------------------------analysis start------------------------')
-        # 读取数据库中对应task_id的annotation
+        # Only manually paired tracks are eligible for a real player's report.
+        # Track IDs are temporary, so never generate a report for every raw ID.
         db = SessionLocal()
-        annotations = db.query(Annotation).filter(Annotation.taskId == self.task_id).all()
-        official_stats_context = build_task_official_stats_context(db, self.task_id)
-        # 遍历data,如果id和annotation的id相同，就把role赋值给data的role
-        # 建立annotation的id和role的映射
-        dict_id_role = {}
-        for annotation in annotations:
-            dict_id_role[str(annotation.trackId)] = annotation.role
-        # 遍历data，如果id在映射中，就把role赋值给data的role
-        data['id'] = data['id'].astype(str)  # 确保 id 为字符串类型
-        data['role'] = data['id'].map(dict_id_role).fillna('-1')  # 使用 map 进行映射
+        try:
+            task = db.query(Task).filter(Task.taskId == self.task_id).first()
+            associations = db.query(Association).filter(
+                Association.taskId == self.task_id,
+                Association.matchPlayerStatId.isnot(None),
+            ).all()
+            if task is None or task.matchId is None or task.period not in (1, 2, 3, 4):
+                raise ValueError("报告生成前必须关联赛事和节次")
+            if not associations:
+                raise ValueError("报告生成前至少需要完成一组球员配对")
+            track_roles = {}
+            for row in db.query(NeedAnnotation).filter(NeedAnnotation.taskId == self.task_id).all():
+                track_roles.setdefault(str(row.trackId), row.predict_role or "Player")
+            matched_track_ids = {str(association.trackId) for association in associations}
+            official_stats_context = build_task_official_stats_context(db, self.task_id)
+        finally:
+            db.close()
 
-        db.close()
+        data['id'] = data['id'].astype(str)
+        data = data[data['id'].isin(matched_track_ids)].copy()
+        data['role'] = data['id'].map(track_roles).fillna('Player')
         print('-' * 50)
         print('analysis start')
         startTime = time.time()
@@ -716,5 +731,25 @@ class ProcessVideoTools():
             task = db.query(Task).filter(Task.taskId == self.task_id).first()
             if task and task.matchId:
                 refresh_task_official_stats_in_reports(db, task, self.report_storage_path)
+                players_data = {}
+                players_data.update(player_context.get("team1", {}))
+                players_data.update(player_context.get("team2", {}))
+                for association in db.query(Association).filter(
+                    Association.taskId == self.task_id,
+                    Association.playerId.isnot(None),
+                ).all():
+                    prefix = f"player{association.trackId}"
+                    write_player_artifact_manifest(
+                        settings.RESULT_DIR,
+                        task.matchId,
+                        task.period,
+                        self.task_id,
+                        association.playerId,
+                        {
+                            "trajectory": players_data.get(f"{prefix}_trajectory_img"),
+                            "heatmap": players_data.get(f"{prefix}_heatmap_img"),
+                            "speed_acceleration": players_data.get(f"{prefix}_speed_acceleration_img"),
+                        },
+                    )
         finally:
             db.close()

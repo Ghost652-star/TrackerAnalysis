@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import json
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -29,6 +30,63 @@ from services.match_stats_repository import (
     update_player_profile,
 )
 from services.match_stats_vision import parse_vision_draft_json
+
+
+class PlayerArtifactManifestTests(unittest.TestCase):
+    def test_manifest_uses_match_period_task_and_real_player_directory(self):
+        """视频图表不能写进数据库，应按赛事、节次、任务和真实球员落盘。"""
+        from services.player_artifacts import write_player_artifact_manifest
+
+        with tempfile.TemporaryDirectory() as directory:
+            source_dir = os.path.join(directory, "source")
+            os.makedirs(source_dir)
+            source_paths = {}
+            for name in ("heatmap", "trajectory", "radar"):
+                path = os.path.join(source_dir, f"{name}.png")
+                with open(path, "wb") as file:
+                    file.write(name.encode("utf-8"))
+                source_paths[name] = path
+            manifest_path = write_player_artifact_manifest(
+                results_root=directory,
+                match_id=12,
+                period=2,
+                task_id="task-q2",
+                player_id=45,
+                artifacts=source_paths,
+            )
+
+            self.assertTrue(
+                manifest_path.replace("\\", "/").endswith(
+                    "match_12/period_2/task_task-q2/player_45/manifest.json"
+                )
+            )
+            with open(manifest_path, encoding="utf-8") as file:
+                manifest = json.load(file)
+            self.assertEqual(12, manifest["matchId"])
+            self.assertEqual(2, manifest["period"])
+            self.assertEqual("task-q2", manifest["taskId"])
+            self.assertEqual(45, manifest["playerId"])
+            self.assertEqual("heatmap.png", manifest["artifacts"]["heatmap"])
+            self.assertEqual("trajectory.png", manifest["artifacts"]["trajectory"])
+            self.assertEqual("radar.png", manifest["artifacts"]["radar"])
+            self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(manifest_path), "heatmap.png")))
+
+
+class MatchingCandidateTests(unittest.TestCase):
+    def test_candidate_list_keeps_one_representative_per_track_and_limits_to_match_roster_size(self):
+        """人工配对只应显示有限的 Track 图片，不能把全部碎片轨迹塞进页面。"""
+        from services.matching_candidates import select_matching_candidates
+
+        rows = [
+            {"trackId": 7, "frameId": 10, "targetImagePath": "seven.jpg", "predict_role": "Red Player"},
+            {"trackId": 8, "frameId": 11, "targetImagePath": "eight.jpg", "predict_role": "Blue Player"},
+            {"trackId": 9, "frameId": 12, "targetImagePath": "nine.jpg", "predict_role": "Red Player"},
+        ]
+        candidates = select_matching_candidates(rows, {7: 600, 8: 50, 9: 200}, max_candidates=2)
+
+        self.assertEqual([7, 9], [row["trackId"] for row in candidates])
+        self.assertEqual("seven.jpg", candidates[0]["trackImage"])
+        self.assertEqual("Red Player", candidates[0]["role"])
 
 
 class MatchStatsValidationTests(unittest.TestCase):
