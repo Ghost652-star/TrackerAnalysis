@@ -31,6 +31,12 @@ class Settings:
     MYSQL_PORT = 3306
     MYSQL_DATABASE = "floorball"
 
+    # 报告检索增强，关闭后沿用原有向量或关键词检索。
+    RAG_ENABLED = os.environ.get("RAG_ENABLED", "1") == "1"
+    RAG_RERANK = os.environ.get("RAG_RERANK", "0") == "1"
+    ALIYUN_RERANK_MODEL = os.environ.get("ALIYUN_RERANK_MODEL", "gte-rerank-v2")
+    ALIYUN_RERANK_BASE_URL = os.environ.get("ALIYUN_RERANK_BASE_URL", "")
+
     # --- AI Provider 配置 ---
     # 内置默认列表（从环境变量读取 fallback）
     AI_PROVIDERS = [

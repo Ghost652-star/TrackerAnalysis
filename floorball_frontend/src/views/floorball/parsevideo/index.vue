@@ -5,7 +5,7 @@
       <Icon icon="mdi:basketball" :size="28" class="header-icon" />
       <div>
         <h2 class="header-title">球场智瞳</h2>
-        <p class="header-subtitle">基于 AI 的篮球智能分析系统</p>
+        <p class="header-subtitle">基于 AI 的软式曲棍球智能分析系统</p>
       </div>
     </div>
 

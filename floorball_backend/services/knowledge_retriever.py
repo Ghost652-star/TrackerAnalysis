@@ -1,28 +1,13 @@
-r"""
-篮球战术知识库检索接口。
-
-多阶段 RAG 检索流程：
-  1. 视觉理解（qwen-vl-plus，在 api_using.py 中完成）：将热力图/轨迹图转为文字描述
-  2. LLM 生成检索词（qwen-plus）：从视觉描述 + 数值数据中提取战术关键词
-  3. 向量搜索（text-embedding-v3）：与知识库文档做余弦相似度匹配
-  4. 结果注入报告生成 prompt（glm-5.2）
-
-如果阿里云 API 不可用，自动降级为关键词匹配。
-
-用法::
-
-    from services.knowledge_retriever import retrieve_tactics
-
-    context = retrieve_tactics(
-        report_type="Player",
-        analysis_text="球员速度高，左翼集中，防守偏弱",
-    )
-"""
+"""为软式曲棍球报告检索战术知识，支持混合召回和可选重排。"""
 
 import os
 import re
 import json
 import glob
+import math
+from collections import Counter, defaultdict
+from functools import lru_cache
+from urllib.request import Request, urlopen
 from typing import List, Dict, Optional
 
 import numpy as np
@@ -46,17 +31,29 @@ def _load_kb_chunks() -> List[Dict[str, str]]:
             continue
         with open(md_path, encoding="utf-8") as f:
             content = f.read()
+        metadata = {}
+        frontmatter = re.match(r"^---\n(.*?)\n---\n", content, re.S)
+        if frontmatter:
+            header = frontmatter.group(1)
+            content = content[frontmatter.end():]
+            metadata = dict(
+                (key.strip(), value.strip())
+                for line in header.splitlines()
+                if ":" in line
+                for key, value in [line.split(":", 1)]
+            )
         sections = re.split(r"\n(?=#{2,3}\s)", content)
         for section in sections:
             section = section.strip()
             if not section or len(section) < 30:
                 continue
-            title_match = re.match(r"^#{1,3}\s+(.+)$", section)
+            title_match = re.match(r"^#{1,3}\s+(.+)$", section, re.M)
             title = title_match.group(1).strip() if title_match else fname
             chunks.append({
                 "title": title,
                 "file": fname,
                 "text": section,
+                "labels": " ".join(metadata.get(key, "") for key in ("tags", "roles", "metrics", "scene")),
             })
     return chunks
 
@@ -76,6 +73,7 @@ def reload_kb():
     global _CHUNKS, _DASHSCOPE_RETRIEVER
     _CHUNKS = None
     _DASHSCOPE_RETRIEVER = None
+    _bm25_index.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +96,8 @@ class DashScopeRetriever:
         self.client = OpenAI(
             base_url=settings.ALIYUN_BASE_URL,
             api_key=settings.ALIYUN_API_KEY,
+            timeout=15,
+            max_retries=0,
         )
         self.llm_model = settings.ALIYUN_LLM_MODEL
         self.embed_model = settings.ALIYUN_EMBED_MODEL
@@ -105,7 +105,6 @@ class DashScopeRetriever:
         # 加载并向量化知识库
         self.chunks = _get_chunks()
         self._embeddings: Optional[np.ndarray] = None
-        self._index_to_chunk: List[int] = []
 
     def _ensure_embeddings(self):
         """将所有 chunk 向量化，结果缓存在内存中。"""
@@ -123,7 +122,7 @@ class DashScopeRetriever:
                 model=self.embed_model,
                 input=batch,
             )
-            for item in resp.data:
+            for item in sorted(resp.data, key=lambda item: item.index):
                 all_vecs.append(item.embedding)
 
         self._embeddings = np.array(all_vecs, dtype=np.float32)
@@ -153,7 +152,7 @@ class DashScopeRetriever:
             "Team": "团队整体",
         }.get(report_type, "比赛")
 
-        prompt = f"""你是一个篮球战术分析师。以下是一份{type_desc}分析报告的数据摘要。
+        prompt = f"""你是软式曲棍球（Floorball）战术分析师。以下是一份{type_desc}分析报告的数据摘要。
 请从中提取出 3-5 个适合检索战术知识库的关键词或短语，用于查找相关战术改进建议。
 
 要求：
@@ -191,6 +190,11 @@ class DashScopeRetriever:
         except Exception as e:
             print(f"[知识库] LLM 生成检索词失败: {e}，使用原文回退")
             return [analysis_text[:200]]
+
+    def rank_vectors(self, query: str, limit: int) -> list[int]:
+        self._ensure_embeddings()
+        scores = self._embeddings @ self._embed_query(query)
+        return [int(i) for i in np.argsort(-scores)[:limit] if scores[i] > 0.25]
 
     def search(self, query: str, top_k: int = 6) -> List[Dict[str, str]]:
         """用单条查询做向量检索，返回最相关的 top_k 个 chunk。"""
@@ -253,25 +257,15 @@ _REPORT_KEYWORDS: Dict[str, List[str]] = {
 }
 
 _TACTIC_KEYWORD_MAP = {
-    "快攻": ["快攻", "过渡进攻", "转换", "一传", "退防"],
-    "突破": ["突破", "渗透", "突分", "驱动", "中路"],
-    "投篮": ["投篮", "急停", "三分", "中距离", "外线"],
-    "挡拆": ["挡拆", "掩护", "顺下", "外弹", "覆盖", "drop", "switch", "blitz", "ice"],
-    "传切": ["传切", "切入", "空切", "give and go"],
-    "空间": ["空间", "站位", "定位", "拉开", "地板平衡"],
-    "单打": ["隔离", "单打", "错位", "iso"],
-    "篮板": ["篮板", "冲抢", "卡位"],
-    "联防": ["联防", "2-3", "3-2", "区域", "zone"],
-    "人盯人": ["人盯人", "盯人", "man-to-man", "追防"],
-    "换防": ["换防", "switch", "错位"],
-    "紧逼": ["紧逼", "全场", "压迫", "press"],
-    "协防": ["协防", "帮助", "轮转", "补防", "help"],
-    "站位": ["站位", "位置", "分布", "区域"],
-    "移动": ["移动", "跑位", "脚步", "closeout", "滑步"],
-    "速度": ["速度", "快攻", "转换", "节奏"],
-    "热力图": ["热力图", "位置", "区域", "分布", "站位"],
-    "距离": ["距离", "移动", "跑动"],
-    "节奏": ["节奏", "时间管理", "时钟", "慢下来", "加快"],
+    "快攻": ["反击", "攻防转换", "推进", "回防"],
+    "压迫": ["前场压迫", "逼抢", "包夹", "抢断"],
+    "射门": ["射门", "球门", "门前", "封堵"],
+    "传球": ["传球", "接应", "无球跑位", "弱侧"],
+    "防守": ["防守", "区域", "轮转", "补位"],
+    "站位": ["站位", "位置", "盲区", "覆盖"],
+    "移动": ["移动", "跑位", "速度", "活动范围"],
+    "距离": ["距离", "移动", "跑动", "体能"],
+    "节奏": ["节奏", "换人", "体能", "转换"],
 }
 
 
@@ -339,6 +333,108 @@ def _get_dashscope_retriever() -> Optional[DashScopeRetriever]:
 # 公开接口
 # ---------------------------------------------------------------------------
 
+def _tokenize(text: str) -> list[str]:
+    try:
+        import jieba
+    except ImportError:
+        # 无分词库时仍可用中文二字词和拉丁字母词做本地召回。
+        tokens = []
+        for term in re.findall(r"[一-龥]+|[a-z0-9]+", text.lower()):
+            if re.fullmatch(r"[一-龥]{2,}", term):
+                tokens.extend(term[i:i + 2] for i in range(len(term) - 1))
+            else:
+                tokens.append(term)
+        return tokens
+    return [word for word in jieba.lcut(text.lower()) if word.isalnum()]
+
+
+@lru_cache(maxsize=1)
+def _bm25_index(texts: tuple[str, ...]):
+    counts = [Counter(_tokenize(text)) for text in texts]
+    lengths = [sum(words.values()) for words in counts]
+    avg_length = sum(lengths) / len(lengths) if any(lengths) else 1.0
+    postings = defaultdict(list)
+    for index, words in enumerate(counts):
+        for word, frequency in words.items():
+            postings[word].append((index, frequency))
+    return postings, lengths, avg_length
+
+
+def _rank_keywords(query: str, texts: tuple[str, ...], limit: int) -> list[int]:
+    postings, lengths, avg_length = _bm25_index(texts)
+    scores = defaultdict(float)
+    for word in sorted(set(_tokenize(query))):
+        matches = postings.get(word, ())
+        idf = math.log1p((len(texts) - len(matches) + 0.5) / (len(matches) + 0.5))
+        for index, frequency in matches:
+            norm = 1.5 * (0.25 + 0.75 * lengths[index] / avg_length)
+            scores[index] += idf * frequency * 2.5 / (frequency + norm)
+    return sorted(scores, key=lambda index: (-scores[index], index))[:limit]
+
+
+def _fuse_rankings(rankings: list[list[int]]) -> list[int]:
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for rank, index in enumerate(ranking, start=1):
+            scores[index] += 1 / (60 + rank)
+    return sorted(scores, key=lambda index: -scores[index])
+
+
+def _rerank(query: str, texts: list[str], limit: int) -> list[int]:
+    base_url = settings.ALIYUN_RERANK_BASE_URL or settings.ALIYUN_BASE_URL.split("/compatible-mode")[0]
+    request = Request(
+        base_url.rstrip("/") + "/api/v1/services/rerank/text-rerank/text-rerank",
+        data=json.dumps({
+            "model": settings.ALIYUN_RERANK_MODEL,
+            "input": {"query": query, "documents": texts},
+            "parameters": {"return_documents": False, "top_n": limit},
+        }).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {settings.ALIYUN_API_KEY}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urlopen(request, timeout=15) as response:
+        results = json.load(response)["output"]["results"]
+    return [
+        item["index"] for item in sorted(results, key=lambda item: -item["relevance_score"])
+        if type(item["index"]) is int and 0 <= item["index"] < len(texts)
+    ]
+
+
+def _retrieve_hybrid(report_type, analysis_text, top_k, retriever):
+    from services.report_planner import plan_queries
+
+    chunks = retriever.chunks if retriever else _get_chunks()
+    if not chunks:
+        return []
+    queries = plan_queries(report_type, analysis_text, chunks, retriever)
+    texts = tuple(f"{chunk['text']} {chunk['labels']}" for chunk in chunks)
+    pool_limit = max(20, top_k)
+    rankings = []
+    vector_available = retriever is not None
+    for query in queries:
+        keywords = _rank_keywords(query, texts, pool_limit)
+        vectors = []
+        if vector_available:
+            try:
+                vectors = retriever.rank_vectors(query, pool_limit)
+            except Exception as exc:
+                print(f"[知识库] 向量召回失败，继续关键词检索: {type(exc).__name__}")
+                vector_available = False
+        rankings.append(_fuse_rankings([keywords, vectors]))
+
+    candidates = _fuse_rankings(rankings)[:pool_limit]
+    if retriever and settings.RAG_RERANK and candidates:
+        try:
+            query = "；".join(queries)
+            ranked = _rerank(query, [texts[i][:2000] for i in candidates], min(top_k, len(candidates)))
+            candidates = list(dict.fromkeys([candidates[i] for i in ranked] + candidates))
+        except Exception as exc:
+            print(f"[知识库] 重排失败，保留融合排序: {type(exc).__name__}")
+    return [chunks[index] for index in candidates[:top_k]]
+
+
 def retrieve_tactics(
     report_type: str,
     analysis_text: str,
@@ -358,20 +454,32 @@ def retrieve_tactics(
     Returns:
         拼接好的战术参考文本，可直接注入 LLM prompt。无匹配时返回空字符串。
     """
-    # 未配置阿里云 key 时直接走关键词匹配，避免无效的网络请求
-    if not settings.aliyun_enabled:
-        chunks = _keyword_retrieve(
-            _extract_keywords(report_type, analysis_text), top_k=top_k
-        )
-    else:
+    if top_k <= 0:
+        return ""
+    if settings.RAG_ENABLED:
+        retriever = _get_dashscope_retriever() if settings.aliyun_enabled else None
+        try:
+            chunks = _retrieve_hybrid(report_type, analysis_text, top_k, retriever)
+        except Exception as exc:
+            print(f"[知识库] 混合检索失败，继续原有检索: {type(exc).__name__}")
+            chunks = []
+        if chunks:
+            return _format_context(chunks)
+    if settings.aliyun_enabled:
         chunks = _retrieve_dashscope(report_type, analysis_text, top_k)
+    else:
+        chunks = _keyword_retrieve(_extract_keywords(report_type, analysis_text), top_k=top_k)
+    return _format_context(chunks)
+
+
+def _format_context(chunks):
 
     if not chunks:
         return ""
 
     parts = ["## 战术知识库参考\n"]
-    for chunk in chunks:
-        parts.append(f"### {chunk['title']}（来源：{chunk['file']}）\n")
+    for index, chunk in enumerate(chunks, start=1):
+        parts.append(f"### 资料{index} · {chunk['title']}（来源：{chunk['file']}）\n")
         parts.append(chunk["text"])
         parts.append("")
     return "\n".join(parts)

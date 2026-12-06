@@ -1,6 +1,6 @@
-# TrackerAnalysis — 智能球员追踪与赛事分析系统
+# TrackerAnalysis — 软式曲棍球球员追踪与赛事分析系统
 
-基于 FairMOT 多目标跟踪 + DeepSeek 大语言模型的体育赛事智能分析平台。支持上传比赛视频，自动完成球员追踪、场地透视变换、角色识别、球队归属分析，并生成包含跑动距离、热力图、队形稳定性等数据的结构化分析报告。
+基于 FairMOT 多目标跟踪和检索增强生成（RAG）的软式曲棍球（Floorball）赛事分析平台。支持上传比赛视频，自动完成球员追踪、场地透视变换、角色识别、球队归属分析，并生成包含跑动距离、热力图、队形稳定性等数据的结构化分析报告。
 
 ## 技术栈
 
@@ -12,7 +12,7 @@
 | MOT 模型 | FairMOT (PaddleDetection / JDE 算法) |
 | 人脸识别 | ResNet50 (PyTorch) |
 | 角色聚类 | KMeans (球衣颜色) |
-| 报告生成 | DeepSeek 大语言模型 |
+| 报告生成 | 可配置的 AI 服务、图表解读和软式曲棍球知识库 |
 
 ## 项目结构
 
@@ -33,7 +33,7 @@ TrackerAnalysis/
 │   │   ├── deploy/pptracking/  # 推理引擎 (FairMOT)
 │   │   ├── output_inference/   # 模型权重
 │   │   ├── parse_data.py       # 数据分析/报告
-│   │   └── utils.py            # DeepSeek 报告填充
+│   │   └── utils.py            # 分析报告填充
 │   └── playerdatabase/         # 球员数据库 (JSON + 照片)
 │
 ├── floorball_frontend/         # 前端
@@ -84,7 +84,7 @@ MYSQL_DATABASE = "floorball"
 
 ```bash
 cd floorball_backend
-pip install fastapi uvicorn sqlalchemy pymysql python-multipart
+pip install fastapi uvicorn sqlalchemy pymysql python-multipart openai python-dotenv
 pip install opencv-python-headless scikit-learn Pillow numpy
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install paddlepaddle
@@ -119,11 +119,26 @@ pnpm dev
 - 球员分析：跑动距离、热力图、速度/加速度、方向变化
 - 角色识别：KMeans 球衣颜色聚类 + 位置分析
 - 球队归属：自动分队
-- AI 报告：DeepSeek 生成结构化 Markdown 分析报告
+- AI 报告：生成球员、团队和裁判的结构化 Markdown 分析报告，并引用软式曲棍球知识库
 
 ### 数据管理
 - MySQL 持久化存储所有任务、球员、轨迹数据
 - 前端交互式数据浏览与分析
+
+## 软式曲棍球报告与 RAG
+
+报告结合比赛数据、可用的图表解读和[软式曲棍球知识库](floorball_backend/knowledge_base/README.md)。检索从报告上下文规划多条查询，用 BM25 检索术语，并在配置阿里云服务时融合向量召回结果。引用战术资料时会提示模型标注资料编号和来源。安装 `jieba` 可启用中文分词，缺少该依赖时使用二字词检索。
+
+将根目录的 [.env.example](.env.example) 复制为 `.env`，按需填写以下配置。
+
+| 配置 | 作用 |
+| --- | --- |
+| `ALIYUN_API_KEY`、`ALIYUN_BASE_URL` | 启用云端查询规划、向量检索和图表解读。无密钥时使用本地检索，报告生成仍需要已配置的 AI 服务。 |
+| `RAG_ENABLED` | 默认 `1`。设为 `0` 可使用原有检索流程。 |
+| `RAG_RERANK` | 默认 `0`。设为 `1` 可启用 DashScope 重排，失败时继续使用融合排序。 |
+| `ALIYUN_RERANK_MODEL`、`ALIYUN_RERANK_BASE_URL` | 指定重排模型和服务主地址。 |
+
+可在视频分析完成后按现有流程生成报告。报告和知识库采用软式曲棍球术语。现有视频标定仍使用原有坐标模板，实际场地距离应按视频的标定结果解读。
 
 ## API 接口
 

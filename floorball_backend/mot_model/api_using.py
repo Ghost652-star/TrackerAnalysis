@@ -56,24 +56,24 @@ def get_placeholder_suggestions(report_content, report_type, report_dir=None):
     print("[报告] 阶段2：知识库检索...")
     retrieval_input = report_content
     if visual_context:
-        retrieval_input = visual_context + "\n\n" + report_content[:2000]
+        retrieval_input = visual_context + "\n\n" + report_content
 
     report_name = ""
     if report_type == "Referee":
-        system_prompt = "请你扮演一个资深篮球教练员，有丰富的团队比赛执教经验，根据裁判分析报告提供专业的改进建议。"
+        system_prompt = "请你扮演一个资深软式曲棍球（Floorball）教练员，有丰富的团队比赛执教经验，根据裁判分析报告提供专业的改进建议。"
         report_name = "裁判分析报告"
     elif report_type == "Player":
-        system_prompt = "请你扮演一个资深篮球教练员，有丰富的团队比赛执教经验，根据球员表现分析报告提供专业的比赛节奏总结以及球员特点总结。"
+        system_prompt = "请你扮演一个资深软式曲棍球（Floorball）教练员，有丰富的团队比赛执教经验，根据球员表现分析报告提供专业的比赛节奏总结以及球员特点总结。"
         report_name = "球员表现分析报告"
     elif report_type == "Team":
-        system_prompt = "请你扮演一个资深篮球教练员，有丰富的团队比赛执教经验，根据团队表现分析报告提供专业的改进建议。"
+        system_prompt = "请你扮演一个资深软式曲棍球（Floorball）教练员，有丰富的团队比赛执教经验，根据团队表现分析报告提供专业的改进建议。"
         report_name = "团队表现分析报告"
     else:
         raise ValueError("不支持的报告类型。请选择 '裁判报告'、'球员报告' 或 '团队报告'。")
 
     tactics_context = retrieve_tactics(report_type, retrieval_input)
     if tactics_context:
-        system_prompt += "\n\n以下是相关战术参考知识，请在生成建议时结合这些战术原理进行分析：\n" + tactics_context
+        system_prompt += "\n\n以下是相关战术参考知识，请依据报告中的比赛数据分析。引用战术原理时，在相应建议末尾写明资料编号和来源文件名，仅引用下列实际提供的资料：\n" + tactics_context
 
     # 阶段 3：最终报告生成
     if settings.aliyun_enabled:
